@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { mock } from 'node:test';
 import { PassThrough } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import { setTimeout } from 'node:timers/promises';
@@ -231,7 +232,51 @@ export default () => {
 					}
 				});
 
-				it('should fail fetching contracts on a non-200 response', async () => {
+				it('should cancel the response body when fetching contracts fails', async () => {
+					// A body that never ends, so it can only be released by cancelling it
+					const body = new PassThrough();
+					body.write('Not Found');
+					await getMockServer()
+						.forGet(
+							`/repos/${contractRepository.owner}/${contractRepository.name}/tarball/`,
+						)
+						.forHostname('api.github.com')
+						.once()
+						.thenStream(404, body);
+
+					// Keep hold of the contracts responses, to check their bodies were released
+					const responses: Response[] = [];
+					const realFetch = globalThis.fetch;
+					const fetchMock = mock.method(
+						globalThis,
+						'fetch',
+						async (...args: Parameters<typeof fetch>) => {
+							const response = await realFetch(...args);
+							if (response.url.startsWith('https://api.github.com/')) {
+								responses.push(response);
+							}
+							return response;
+						},
+					);
+					let err;
+					try {
+						await fetchContractsLocally([contractRepository]);
+					} catch (e) {
+						err = e;
+					} finally {
+						fetchMock.mock.restore();
+						body.destroy();
+					}
+					expect(err).to.be.instanceOf(Error);
+					expect(err.message).to.equal(
+						'Invalid response while fetching contracts: 404 Not Found',
+					);
+					expect(responses).to.have.lengthOf(1);
+					expect(responses[0].status).to.equal(404);
+					expect(responses[0].bodyUsed).to.equal(true);
+				});
+
+				it('should fail with the invalid response even if cancelling its body fails', async () => {
 					await getMockServer()
 						.forGet(
 							`/repos/${contractRepository.owner}/${contractRepository.name}/tarball/`,
@@ -240,15 +285,38 @@ export default () => {
 						.once()
 						.thenReply(404, 'Not Found');
 
+					// Make cancelling the contracts response bodies fail, after actually cancelling them
+					const realFetch = globalThis.fetch;
+					const fetchMock = mock.method(
+						globalThis,
+						'fetch',
+						async (...args: Parameters<typeof fetch>) => {
+							const response = await realFetch(...args);
+							const { body } = response;
+							if (
+								body != null &&
+								response.url.startsWith('https://api.github.com/')
+							) {
+								const realCancel = body.cancel.bind(body);
+								mock.method(body, 'cancel', async (reason?: unknown) => {
+									await realCancel(reason);
+									throw new Error('Failed to cancel the body');
+								});
+							}
+							return response;
+						},
+					);
 					let err;
 					try {
 						await fetchContractsLocally([contractRepository]);
 					} catch (e) {
 						err = e;
+					} finally {
+						fetchMock.mock.restore();
 					}
 					expect(err).to.be.instanceOf(Error);
 					expect(err.message).to.equal(
-						'Invalid response while fetching contracts: Not Found',
+						'Invalid response while fetching contracts: 404 Not Found',
 					);
 				});
 
