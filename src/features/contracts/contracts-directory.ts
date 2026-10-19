@@ -1,9 +1,7 @@
 import _ from 'lodash';
-import request from 'request';
 import * as tar from 'tar';
 import glob from 'fast-glob';
 import fs from 'fs';
-import stream from 'stream';
 import path from 'path';
 import os from 'os';
 import validator from 'validator';
@@ -126,7 +124,7 @@ const prepareContractDirectory = async (repo: RepositoryInfo) => {
 	return archiveDir;
 };
 
-const getRequestOptions = (repo: RepositoryInfo) => {
+const getRequestInit = (repo: RepositoryInfo): RequestInit => {
 	const auth =
 		repo.token == null
 			? ''
@@ -137,7 +135,7 @@ const getRequestOptions = (repo: RepositoryInfo) => {
 				: // direct token consumption (eg: Personal Access Token authentication)
 					`Bearer ${repo.token}`;
 	return {
-		followRedirect: true,
+		redirect: 'follow',
 		headers: {
 			'User-Agent': 'balena',
 			Authorization: auth,
@@ -151,57 +149,29 @@ export const fetchContractsLocally = async (repos: RepositoryInfo[]) => {
 		repos.map(async (repo) => {
 			const cwd = await prepareContractDirectory(repo);
 
-			// We cast to ReadableStream explicitly because `request.get is of type `request.Request` and it controls whether it is a readable or writable stream internally so it is not typings-compatible with ReadableStream, even though it it functionally equivalent.
-			const get = request
-				.get(getArchiveLinkForRepo(repo), getRequestOptions(repo))
-				.on('response', function (this: request.Request, response) {
-					if (response.statusCode !== 200) {
-						// On any non-200 responses just error and abort the request
-						this.emit(
-							'error',
-							new Error(
-								`Invalid response while fetching contracts: ${response.statusMessage}`,
-							),
-						);
-						this.abort();
-					}
-				}) as unknown as NodeJS.ReadableStream;
-
-			// tar v8 reads its input as an async iterable rather than being piped
-			// into, so pipe the legacy `request` stream through a PassThrough, which
-			// also propagates request errors to the extraction.
-			const body = new stream.PassThrough();
-			const extract = async () => {
-				try {
-					await tar.extract({
-						// tar stops reading at the end-of-archive marker, so keep the stream
-						// open rather than letting tar destroy it, which would fail the
-						// download if any padding is still to come
-						input: body.iterator({ destroyOnReturn: false }),
-						cwd,
-						strip: 1,
-						codecs: [gzipCodec],
-					});
-				} catch (err) {
-					// Abort the download if the extraction fails
-					body.destroy(err as Error);
-					throw err;
-				}
-				// Discard anything after the end of the archive
-				body.resume();
-			};
-			// Wait for both, so that a failed download doesn't return while the
-			// extraction is still writing files. Prefer the download's error, as it
-			// is the original one: its own, or the extraction's that aborted it.
-			const results = await Promise.allSettled([
-				stream.promises.pipeline(get, body),
-				extract(),
-			]);
-			for (const result of results) {
-				if (result.status === 'rejected') {
-					throw result.reason;
-				}
+			const response = await fetch(
+				getArchiveLinkForRepo(repo),
+				getRequestInit(repo),
+			);
+			if (response.status !== 200 || response.body == null) {
+				// On any non-200 responses just error. We won't consume the body, so
+				// cancel it to release the underlying connection, ignoring any failure
+				// to do so so that it can't mask the invalid response error.
+				await response.body?.cancel().catch(() => undefined);
+				throw new Error(
+					`Invalid response while fetching contracts: ${response.status} ${response.statusText}`,
+				);
 			}
+
+			// tar cancels the body when it reaches the end of the archive, discarding
+			// any padding after it, and when the extraction fails, which aborts the
+			// download
+			await tar.extract({
+				input: response.body,
+				cwd,
+				strip: 1,
+				codecs: [gzipCodec],
+			});
 		}),
 	);
 };
