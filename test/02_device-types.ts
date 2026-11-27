@@ -8,7 +8,10 @@ import { supertest } from './test-lib/supertest.ts';
 import { itExpectsError } from './test-lib/common.ts';
 import { mock } from 'node:test';
 import { getMockServer } from './test-lib/mockttp-server.ts';
-import { getDeviceTypeJsonFromAsset } from '../src/features/device-types/device-types-list.ts';
+import {
+	getDeviceTypeJsonFromAsset,
+	getProxiedDeviceTypeJsons,
+} from '../src/features/device-types/device-types-list.ts';
 import { EXTERNAL_HTTP_TIMEOUT_MS } from '../src/lib/config.ts';
 // All of these test device types are not part of the contracts, so we have to include them manually until we stop syncing with S3.
 const addFakeDeviceTypes = () => {
@@ -494,6 +497,66 @@ export default () => {
 					() =>
 						getDeviceTypeJsonFromAsset(
 							getMockServer().urlFor('/asset/device-type.json'),
+						),
+				);
+				expect(timeouts).to.deep.equal([EXTERNAL_HTTP_TIMEOUT_MS]);
+				expect(await errPromise).to.equal(timeoutReason);
+			});
+		});
+
+		describe('from DEVICE_TYPES_V1_PROXY_URL', () => {
+			it('should return the upstream device types by slug', async () => {
+				await getMockServer()
+					.forGet('/device-types/v1')
+					.once()
+					.thenJson(200, [{ slug: 'dt-a' }, { slug: 'dt-b' }]);
+				expect(
+					await getProxiedDeviceTypeJsons(
+						getMockServer().urlFor('/device-types/v1'),
+					),
+				).to.deep.equal({
+					'dt-a': { slug: 'dt-a' },
+					'dt-b': { slug: 'dt-b' },
+				});
+			});
+
+			it('should reject a non-array response', async () => {
+				await getMockServer()
+					.forGet('/device-types/v1')
+					.once()
+					.thenJson(200, { slug: 'dt-a' });
+				let err;
+				try {
+					await getProxiedDeviceTypeJsons(
+						getMockServer().urlFor('/device-types/v1'),
+					);
+				} catch (e) {
+					err = e;
+				}
+				expect(err).to.be.instanceOf(Error);
+				expect(err.message).to.match(/non-array device types response/);
+			});
+
+			it('should time out after EXTERNAL_HTTP_TIMEOUT_MS', async () => {
+				const timeout = new AbortController();
+				const timeoutReason = new DOMException(
+					'The operation was aborted due to timeout',
+					'TimeoutError',
+				);
+				// Simulate the timeout firing once the request reaches the server
+				await getMockServer()
+					.forGet('/device-types/v1')
+					.once()
+					.thenCallback(() => {
+						timeout.abort(timeoutReason);
+						return { statusCode: 200, json: [] };
+					});
+
+				const { errPromise, timeouts } = callWithMockedTimeout(
+					timeout.signal,
+					() =>
+						getProxiedDeviceTypeJsons(
+							getMockServer().urlFor('/device-types/v1'),
 						),
 				);
 				expect(timeouts).to.deep.equal([EXTERNAL_HTTP_TIMEOUT_MS]);

@@ -234,7 +234,7 @@ const getDbDeviceTypeJsons = async (): Promise<
 	return result;
 };
 
-const getProxiedDeviceTypeJsons = async (
+export const getProxiedDeviceTypeJsons = async (
 	upstreamUrl: string,
 ): Promise<Record<string, DeviceTypeJson>> => {
 	const response = await fetch(upstreamUrl, {
