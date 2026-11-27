@@ -7,6 +7,7 @@ import * as versions from './test-lib/versions.ts';
 import { supertest } from './test-lib/supertest.ts';
 import { itExpectsError } from './test-lib/common.ts';
 import { mock } from 'node:test';
+import { PassThrough } from 'node:stream';
 import { getMockServer } from './test-lib/mockttp-server.ts';
 import {
 	getDeviceTypeJsonFromAsset,
@@ -464,7 +465,91 @@ export default () => {
 			};
 		};
 
+		// Make the call with the responses of `fetch` from the mock server captured, to check what happened to their bodies
+		// Optionally make cancelling their bodies fail, after actually cancelling them
+		const callCapturingResponses = async <T>(
+			fn: () => Promise<T>,
+			{ failCancel = false } = {},
+		) => {
+			const responses: Response[] = [];
+			const realFetch = globalThis.fetch;
+			const fetchMock = mock.method(
+				globalThis,
+				'fetch',
+				async (...args: Parameters<typeof fetch>) => {
+					const response = await realFetch(...args);
+					if (response.url.startsWith(getMockServer().url)) {
+						responses.push(response);
+						const { body } = response;
+						if (failCancel && body != null) {
+							const realCancel = body.cancel.bind(body);
+							mock.method(body, 'cancel', async (reason?: unknown) => {
+								await realCancel(reason);
+								throw new Error('Failed to cancel the body');
+							});
+						}
+					}
+					return response;
+				},
+			);
+			let err;
+			try {
+				await fn();
+			} catch (e) {
+				err = e;
+			} finally {
+				fetchMock.mock.restore();
+			}
+			return { err, responses };
+		};
+
+		// A response body that never ends, so it can only be released by cancelling it
+		const neverEndingBody = () => {
+			const body = new PassThrough();
+			body.write('Internal error');
+			return body;
+		};
+
 		describe('from release assets', () => {
+			it('should fail with the error response even if cancelling its body fails', async () => {
+				await getMockServer()
+					.forGet('/asset/device-type.json')
+					.once()
+					.thenReply(500, 'Internal error');
+				const { err } = await callCapturingResponses(
+					() =>
+						getDeviceTypeJsonFromAsset(
+							getMockServer().urlFor('/asset/device-type.json'),
+						),
+					{ failCancel: true },
+				);
+				expect(err).to.be.instanceOf(Error);
+				expect(err.message).to.equal(
+					'Failed to retrieve device type json from release asset',
+				);
+			});
+
+			it('should cancel the response body when the fetch fails', async () => {
+				const body = neverEndingBody();
+				await getMockServer()
+					.forGet('/asset/device-type.json')
+					.once()
+					.thenStream(500, body);
+				const { err, responses } = await callCapturingResponses(() =>
+					getDeviceTypeJsonFromAsset(
+						getMockServer().urlFor('/asset/device-type.json'),
+					),
+				);
+				body.destroy();
+				expect(err).to.be.instanceOf(Error);
+				expect(err.message).to.equal(
+					'Failed to retrieve device type json from release asset',
+				);
+				expect(responses).to.have.lengthOf(1);
+				expect(responses[0].status).to.equal(500);
+				expect(responses[0].bodyUsed).to.equal(true);
+			});
+
 			it('should return the device-type.json of the asset', async () => {
 				await getMockServer()
 					.forGet('/asset/device-type.json')
@@ -505,6 +590,39 @@ export default () => {
 		});
 
 		describe('from DEVICE_TYPES_V1_PROXY_URL', () => {
+			it('should fail with the error response even if cancelling its body fails', async () => {
+				await getMockServer()
+					.forGet('/device-types/v1')
+					.once()
+					.thenReply(500, 'Internal error');
+				const { err } = await callCapturingResponses(
+					() =>
+						getProxiedDeviceTypeJsons(
+							getMockServer().urlFor('/device-types/v1'),
+						),
+					{ failCancel: true },
+				);
+				expect(err).to.be.instanceOf(Error);
+				expect(err.message).to.match(/^Failed to retrieve device types from /);
+			});
+
+			it('should cancel the response body when the fetch fails', async () => {
+				const body = neverEndingBody();
+				await getMockServer()
+					.forGet('/device-types/v1')
+					.once()
+					.thenStream(500, body);
+				const { err, responses } = await callCapturingResponses(() =>
+					getProxiedDeviceTypeJsons(getMockServer().urlFor('/device-types/v1')),
+				);
+				body.destroy();
+				expect(err).to.be.instanceOf(Error);
+				expect(err.message).to.match(/^Failed to retrieve device types from /);
+				expect(responses).to.have.lengthOf(1);
+				expect(responses[0].status).to.equal(500);
+				expect(responses[0].bodyUsed).to.equal(true);
+			});
+
 			it('should return the upstream device types by slug', async () => {
 				await getMockServer()
 					.forGet('/device-types/v1')

@@ -68,6 +68,9 @@ export const getDeviceTypeJsonFromAsset = async (
 		signal: AbortSignal.timeout(EXTERNAL_HTTP_TIMEOUT_MS),
 	});
 	if (!response.ok) {
+		// We won't consume the body, so cancel it to release the underlying connection,
+		// ignoring any failure to do so so that it can't mask the error below
+		await response.body?.cancel().catch(() => undefined);
 		throw new InternalRequestError(
 			'Failed to retrieve device type json from release asset',
 		);
@@ -241,6 +244,9 @@ export const getProxiedDeviceTypeJsons = async (
 		signal: AbortSignal.timeout(EXTERNAL_HTTP_TIMEOUT_MS),
 	});
 	if (!response.ok) {
+		// We won't consume the body, so cancel it to release the underlying connection,
+		// ignoring any failure to do so so that it can't mask the error below
+		await response.body?.cancel().catch(() => undefined);
 		throw new InternalRequestError(
 			`Failed to retrieve device types from ${upstreamUrl}`,
 		);
