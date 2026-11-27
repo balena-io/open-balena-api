@@ -19,12 +19,15 @@ import {
 	removeContractInterceptors,
 	mockRepo,
 	addContractInterceptors,
+	tarballBuffer,
 } from './test-lib/contracts-mock.ts';
 import type { RepositoryInfo } from '../src/features/contracts/index.ts';
 import { synchronizeContracts } from '../src/features/contracts/index.ts';
 import { sbvrUtils, permissions } from '@balena/pinejs';
 import type { DeviceType, DeviceTypeAlias } from '../src/balena-model.ts';
-import { assertExists } from './test-lib/common.ts';
+import { assertExists, waitFor } from './test-lib/common.ts';
+import glob from 'fast-glob';
+import os from 'node:os';
 
 const contractRepository: RepositoryInfo = {
 	owner: 'balena-io',
@@ -397,6 +400,128 @@ export default () => {
 						expect(err).to.have.property('code', 'Z_DATA_ERROR');
 						// Times out unless the download was aborted
 						await aborted.promise;
+					} finally {
+						body.destroy();
+					}
+				});
+
+				it('should keep the previous contracts when a download fails part way', async () => {
+					await mockRepo(contractRepository, 'base-contracts');
+					await fetchContractsLocally([contractRepository]);
+
+					// The updated contracts uncompressed and without the end-of-archive marker, on a body that never
+					// ends, so that all of their files get extracted while the download carries on until it times out
+					const archive = await tarballBuffer('updated-base-contracts', {
+						gzip: false,
+					});
+					let archiveEnd = archive.length;
+					while (archiveEnd > 0 && archive[archiveEnd - 1] === 0) {
+						archiveEnd--;
+					}
+					const body = new PassThrough();
+					body.write(archive.subarray(0, Math.ceil(archiveEnd / 512) * 512));
+					await getMockServer()
+						.forGet(
+							`/repos/${contractRepository.owner}/${contractRepository.name}/tarball/`,
+						)
+						.forHostname('api.github.com')
+						.once()
+						.thenStream(200, body);
+
+					const timeout = new AbortController();
+					const timeoutReason = new DOMException(
+						'The operation was aborted due to timeout',
+						'TimeoutError',
+					);
+					const timeoutMock = mock.method(
+						AbortSignal,
+						'timeout',
+						() => timeout.signal,
+					);
+					const errPromise = fetchContractsLocally([contractRepository]).then(
+						() => undefined,
+						(err: unknown) => err,
+					);
+					timeoutMock.mock.restore();
+					try {
+						// Wait for the new device type to be extracted, wherever it's extracted to
+						await waitFor({
+							checkFn: async () =>
+								(
+									await glob(
+										`${os.tmpdir()}/contracts{,-download-*}/**/hw.device-type/new-dt/contract.json`,
+									)
+								).length > 0,
+						});
+						timeout.abort(timeoutReason);
+						expect(await errPromise).to.equal(timeoutReason);
+					} finally {
+						body.destroy();
+					}
+
+					const contracts = await getContracts('hw.device-type');
+					expect(contracts).to.have.length(17);
+					expect(contracts.find(({ slug }) => slug === 'new-dt')).to.equal(
+						undefined,
+					);
+				});
+
+				it('should stop the other downloads when fetching one repo fails', async () => {
+					const otherContractRepository = {
+						...contractRepository,
+						name: 'other-contracts',
+					};
+					const otherPath = `/repos/${otherContractRepository.owner}/${otherContractRepository.name}/tarball/`;
+					const otherRequested: PromiseWithResolvers<void> =
+						Promise.withResolvers();
+					const otherAborted: PromiseWithResolvers<void> =
+						Promise.withResolvers();
+					await getMockServer().on('request-initiated', (req) => {
+						if (req.path === otherPath) {
+							otherRequested.resolve();
+						}
+					});
+					await getMockServer().on('abort', (req) => {
+						if (req.path === otherPath) {
+							otherAborted.resolve();
+						}
+					});
+					// Fail only once the other download has started
+					await getMockServer()
+						.forGet(
+							`/repos/${contractRepository.owner}/${contractRepository.name}/tarball/`,
+						)
+						.forHostname('api.github.com')
+						.once()
+						.thenCallback(async () => {
+							await otherRequested.promise;
+							return { statusCode: 404 };
+						});
+					// A download that never ends, so it only stops if it's aborted
+					const body = new PassThrough();
+					body.write((await tarballBuffer('other-contracts')).subarray(0, 100));
+					await getMockServer()
+						.forGet(otherPath)
+						.forHostname('api.github.com')
+						.once()
+						.thenStream(200, body);
+
+					try {
+						let err;
+						try {
+							await fetchContractsLocally([
+								contractRepository,
+								otherContractRepository,
+							]);
+						} catch (e) {
+							err = e;
+						}
+						expect(err).to.be.instanceOf(Error);
+						expect(err.message).to.equal(
+							'Invalid response while fetching contracts: 404 Not Found',
+						);
+						// The client closes the other download's connection, rather than leaving it running
+						await otherAborted.promise;
 					} finally {
 						body.destroy();
 					}

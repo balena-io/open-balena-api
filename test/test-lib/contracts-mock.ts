@@ -16,10 +16,10 @@ const contractsFixtureDir = fileURLToPath(
 	new URL('../fixtures/contracts', import.meta.url),
 );
 
-// mockttp response bodies must be a string/Buffer, so collect the gzipped tar
-// stream into a Buffer up front, per request.
-const tarballBuffer = (filename: string) =>
-	buffer(tar.create({ gzip: true, cwd: contractsFixtureDir }, [filename]));
+// mockttp response bodies must be a string/Buffer, so collect the (by default
+// gzipped) tar stream into a Buffer up front, per request.
+export const tarballBuffer = (filename: string, { gzip = true } = {}) =>
+	buffer(tar.create({ gzip, cwd: contractsFixtureDir }, [filename]));
 
 const registerRepoRules = async (
 	repo: RepositoryInfo,

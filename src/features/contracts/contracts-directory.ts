@@ -118,20 +118,8 @@ export const removeContractDirectory = async () => {
 	await fs.promises.rm(CONTRACTS_BASE_DIR, { recursive: true });
 };
 
-const prepareContractDirectory = async (repo: RepositoryInfo) => {
-	const archiveDir = path.join(
-		CONTRACTS_BASE_DIR,
-		`${repo.owner}-${repo.name}`,
-	);
-	try {
-		await fs.promises.access(archiveDir);
-	} catch {
-		// If the directory doesn't exist, create it
-		await fs.promises.mkdir(archiveDir, { recursive: true });
-	}
-
-	return archiveDir;
-};
+const getContractDirectory = (repo: RepositoryInfo) =>
+	path.join(CONTRACTS_BASE_DIR, `${repo.owner}-${repo.name}`);
 
 const getRequestInit = (repo: RepositoryInfo): RequestInit => {
 	const auth =
@@ -152,39 +140,70 @@ const getRequestInit = (repo: RepositoryInfo): RequestInit => {
 	};
 };
 
+const fetchContractRepo = async (repo: RepositoryInfo, signal: AbortSignal) => {
+	// Extract into a temporary directory, and only merge it into the repo's directory once the whole archive
+	// has been extracted, so that a failed or aborted download leaves the previous contracts intact.
+	// The temporary directory is removed once we're done with it, whether that succeeded or not.
+	await using downloadDir = await fs.promises.mkdtempDisposable(
+		path.join(os.tmpdir(), 'contracts-download-'),
+	);
+	const response = await fetch(getArchiveLinkForRepo(repo), {
+		...getRequestInit(repo),
+		signal,
+	});
+	if (response.status !== 200 || response.body == null) {
+		// On any non-200 responses just error. We won't consume the body, so
+		// cancel it to release the underlying connection, ignoring any failure
+		// to do so so that it can't mask the invalid response error.
+		await response.body?.cancel().catch(() => undefined);
+		throw new Error(
+			`Invalid response while fetching contracts: ${response.status} ${response.statusText}`,
+		);
+	}
+
+	// tar cancels the body when it reaches the end of the archive, discarding
+	// any padding after it, and when the extraction fails, which aborts the
+	// download
+	await tar.extract({
+		input: response.body,
+		cwd: downloadDir.path,
+		strip: 1,
+		codecs: [gzipCodec],
+	});
+
+	// Merge rather than replace, as extracting in place used to
+	await fs.promises.cp(downloadDir.path, getContractDirectory(repo), {
+		recursive: true,
+		force: true,
+	});
+};
+
 // Keeps the contract repos locally and in sync with upstream, if accessible.
 export const fetchContractsLocally = async (repos: RepositoryInfo[]) => {
+	// Stop the other downloads as soon as one fails, since the sync then goes ahead without them
+	const failed = new AbortController();
 	// A single timeout for fetching all the repos, which includes streaming their bodies
-	const signal = AbortSignal.timeout(CONTRACT_FETCH_TIMEOUT);
-	await Promise.all(
+	const signal = AbortSignal.any([
+		AbortSignal.timeout(CONTRACT_FETCH_TIMEOUT),
+		failed.signal,
+	]);
+	await fs.promises.mkdir(CONTRACTS_BASE_DIR, { recursive: true });
+	// Wait for all of them to settle, so that none is still extracting once the sync goes ahead
+	await Promise.allSettled(
 		repos.map(async (repo) => {
-			const cwd = await prepareContractDirectory(repo);
-
-			const response = await fetch(getArchiveLinkForRepo(repo), {
-				...getRequestInit(repo),
-				signal,
-			});
-			if (response.status !== 200 || response.body == null) {
-				// On any non-200 responses just error. We won't consume the body, so
-				// cancel it to release the underlying connection, ignoring any failure
-				// to do so so that it can't mask the invalid response error.
-				await response.body?.cancel().catch(() => undefined);
-				throw new Error(
-					`Invalid response while fetching contracts: ${response.status} ${response.statusText}`,
-				);
+			try {
+				await fetchContractRepo(repo, signal);
+			} catch (err) {
+				if (!failed.signal.aborted) {
+					failed.abort(err);
+				}
+				throw err;
 			}
-
-			// tar cancels the body when it reaches the end of the archive, discarding
-			// any padding after it, and when the extraction fails, which aborts the
-			// download
-			await tar.extract({
-				input: response.body,
-				cwd,
-				strip: 1,
-				codecs: [gzipCodec],
-			});
 		}),
 	);
+	if (failed.signal.aborted) {
+		throw failed.signal.reason;
+	}
 };
 
 export const getContracts = async (type: string): Promise<Contract[]> => {
