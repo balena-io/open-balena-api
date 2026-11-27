@@ -61,10 +61,12 @@ const getFirstValidBuild = async (
 	}
 };
 
-const getDeviceTypeJsonFromAsset = async (
+export const getDeviceTypeJsonFromAsset = async (
 	href: string,
 ): Promise<DeviceTypeJson> => {
-	const response = await fetch(href);
+	const response = await fetch(href, {
+		signal: AbortSignal.timeout(EXTERNAL_HTTP_TIMEOUT_MS),
+	});
 	if (!response.ok) {
 		throw new InternalRequestError(
 			'Failed to retrieve device type json from release asset',

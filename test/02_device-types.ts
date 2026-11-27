@@ -6,6 +6,10 @@ import * as versions from './test-lib/versions.ts';
 
 import { supertest } from './test-lib/supertest.ts';
 import { itExpectsError } from './test-lib/common.ts';
+import { mock } from 'node:test';
+import { getMockServer } from './test-lib/mockttp-server.ts';
+import { getDeviceTypeJsonFromAsset } from '../src/features/device-types/device-types-list.ts';
+import { EXTERNAL_HTTP_TIMEOUT_MS } from '../src/lib/config.ts';
 // All of these test device types are not part of the contracts, so we have to include them manually until we stop syncing with S3.
 const addFakeDeviceTypes = () => {
 	let fakeDeviceTypeIds: number[];
@@ -433,6 +437,67 @@ export default () => {
 					.expect(200);
 				expect(resLatest.body).to.deep.equal(resSpecificVersion.body);
 				expect(resLatest.body).to.deep.equal({ size: 1117921014 });
+			});
+		});
+	});
+
+	describe('fetching device type jsons', () => {
+		// Make the call with a mocked `AbortSignal.timeout`, which is restored straight away so that
+		// only timeouts created synchronously by the call itself get the returned signal
+		const callWithMockedTimeout = <T>(
+			signal: AbortSignal,
+			fn: () => Promise<T>,
+		) => {
+			const timeoutMock = mock.method(AbortSignal, 'timeout', () => signal);
+			// Handle the rejection straight away, so a failed assertion on the timeouts can't leave it unhandled
+			const errPromise = fn().then(
+				() => undefined,
+				(err: unknown) => err,
+			);
+			timeoutMock.mock.restore();
+			return {
+				errPromise,
+				timeouts: timeoutMock.mock.calls.map((call) => call.arguments[0]),
+			};
+		};
+
+		describe('from release assets', () => {
+			it('should return the device-type.json of the asset', async () => {
+				await getMockServer()
+					.forGet('/asset/device-type.json')
+					.once()
+					.thenJson(200, { slug: 'asset-dt' });
+				expect(
+					await getDeviceTypeJsonFromAsset(
+						getMockServer().urlFor('/asset/device-type.json'),
+					),
+				).to.deep.equal({ slug: 'asset-dt' });
+			});
+
+			it('should time out after EXTERNAL_HTTP_TIMEOUT_MS', async () => {
+				const timeout = new AbortController();
+				const timeoutReason = new DOMException(
+					'The operation was aborted due to timeout',
+					'TimeoutError',
+				);
+				// Simulate the timeout firing once the request reaches the server
+				await getMockServer()
+					.forGet('/asset/device-type.json')
+					.once()
+					.thenCallback(() => {
+						timeout.abort(timeoutReason);
+						return { statusCode: 200, json: { slug: 'asset-dt' } };
+					});
+
+				const { errPromise, timeouts } = callWithMockedTimeout(
+					timeout.signal,
+					() =>
+						getDeviceTypeJsonFromAsset(
+							getMockServer().urlFor('/asset/device-type.json'),
+						),
+				);
+				expect(timeouts).to.deep.equal([EXTERNAL_HTTP_TIMEOUT_MS]);
+				expect(await errPromise).to.equal(timeoutReason);
 			});
 		});
 	});
