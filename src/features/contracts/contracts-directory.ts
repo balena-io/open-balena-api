@@ -11,6 +11,7 @@ import type { RepositoryInfo, Contract } from './index.ts';
 import { getBase64DataUri } from '../../lib/utils.ts';
 import { captureException } from '../../infra/error-handling/index.ts';
 import { CONTRACT_ALLOWLIST } from '../../lib/config.ts';
+import { gzipCodec } from './tar-gzip-codec.ts';
 
 const CONTRACTS_BASE_DIR = path.join(os.tmpdir(), 'contracts');
 
@@ -148,10 +149,7 @@ const getRequestOptions = (repo: RepositoryInfo) => {
 export const fetchContractsLocally = async (repos: RepositoryInfo[]) => {
 	await Promise.all(
 		repos.map(async (repo) => {
-			const untar = tar.extract({
-				C: await prepareContractDirectory(repo),
-				strip: 1,
-			});
+			const cwd = await prepareContractDirectory(repo);
 
 			// We cast to ReadableStream explicitly because `request.get is of type `request.Request` and it controls whether it is a readable or writable stream internally so it is not typings-compatible with ReadableStream, even though it it functionally equivalent.
 			const get = request
@@ -169,7 +167,41 @@ export const fetchContractsLocally = async (repos: RepositoryInfo[]) => {
 					}
 				}) as unknown as NodeJS.ReadableStream;
 
-			await stream.promises.pipeline(get, untar);
+			// tar v8 reads its input as an async iterable rather than being piped
+			// into, so pipe the legacy `request` stream through a PassThrough, which
+			// also propagates request errors to the extraction.
+			const body = new stream.PassThrough();
+			const extract = async () => {
+				try {
+					await tar.extract({
+						// tar stops reading at the end-of-archive marker, so keep the stream
+						// open rather than letting tar destroy it, which would fail the
+						// download if any padding is still to come
+						input: body.iterator({ destroyOnReturn: false }),
+						cwd,
+						strip: 1,
+						codecs: [gzipCodec],
+					});
+				} catch (err) {
+					// Abort the download if the extraction fails
+					body.destroy(err as Error);
+					throw err;
+				}
+				// Discard anything after the end of the archive
+				body.resume();
+			};
+			// Wait for both, so that a failed download doesn't return while the
+			// extraction is still writing files. Prefer the download's error, as it
+			// is the original one: its own, or the extraction's that aborted it.
+			const results = await Promise.allSettled([
+				stream.promises.pipeline(get, body),
+				extract(),
+			]);
+			for (const result of results) {
+				if (result.status === 'rejected') {
+					throw result.reason;
+				}
+			}
 		}),
 	);
 };
