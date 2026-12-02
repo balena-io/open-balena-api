@@ -1,9 +1,16 @@
+import { once } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { buffer } from 'node:stream/consumers';
+import { setTimeout } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import * as tar from 'tar';
 import {
 	fetchContractsLocally,
 	getContracts,
 	removeContractDirectory,
 } from '../src/features/contracts/contracts-directory.ts';
 import { expect } from 'chai';
+import { getMockServer } from './test-lib/mockttp-server.ts';
 import { supertest } from './test-lib/supertest.ts';
 import * as versions from './test-lib/versions.ts';
 import {
@@ -21,6 +28,10 @@ const contractRepository: RepositoryInfo = {
 	owner: 'balena-io',
 	name: 'contracts',
 };
+
+const contractsFixtureDir = fileURLToPath(
+	new URL('./fixtures/contracts', import.meta.url),
+);
 
 const clearDeviceTypeResource = async () => {
 	await sbvrUtils.api.resin.delete({
@@ -148,6 +159,140 @@ export default () => {
 						['raspberry-pi', 'raspberrypi'],
 						'Should include the slug in the list of aliases',
 					);
+				});
+
+				it('should fetch a contracts archive with padding after its end', async () => {
+					// An uncompressed archive, padded with zero blocks after its
+					// end-of-archive marker as `git archive` does
+					const archive = await buffer(
+						tar.create({ cwd: contractsFixtureDir }, ['base-contracts']),
+					);
+					const body = new PassThrough();
+					body.write(Buffer.concat([archive, Buffer.alloc(19 * 512)]));
+					await getMockServer()
+						.forGet(
+							`/repos/${contractRepository.owner}/${contractRepository.name}/tarball/`,
+						)
+						.forHostname('api.github.com')
+						.once()
+						.thenStream(200, body);
+
+					try {
+						const result = fetchContractsLocally([contractRepository]).then(
+							() => undefined,
+							(err: unknown) => err,
+						);
+						// Hold back the last block of padding until the extraction has had
+						// time to reach the end of the archive, which is when the fetch used
+						// to fail
+						await Promise.race([result, setTimeout(500)]);
+						body.end(Buffer.alloc(512));
+						expect(await result).to.be.undefined;
+					} finally {
+						body.destroy();
+					}
+
+					const contracts = await getContracts('hw.device-type');
+					expect(contracts).to.have.length(17);
+				});
+
+				it('should fail without crashing when the contracts download fails partway through', async () => {
+					const archive = await buffer(
+						tar.create({ gzip: true, cwd: contractsFixtureDir }, [
+							'base-contracts',
+						]),
+					);
+					// tar's built-in gzip codec threw an uncaught error after some of
+					// these failures (see tar-gzip-codec.ts), so cut the download off at
+					// several points
+					for (let i = 0; i < 10; i++) {
+						const body = new PassThrough();
+						body.write(
+							archive.subarray(0, Math.floor(archive.length * (0.5 + i / 20))),
+						);
+						await getMockServer()
+							.forGet(
+								`/repos/${contractRepository.owner}/${contractRepository.name}/tarball/`,
+							)
+							.forHostname('api.github.com')
+							.once()
+							.thenStream(200, body);
+
+						const result = fetchContractsLocally([contractRepository]).then(
+							() => undefined,
+							(err: unknown) => err,
+						);
+						// Wait for mockttp to start sending the body, and for the client to
+						// receive it, before failing the response, which mockttp then aborts
+						await once(body, 'resume');
+						await setTimeout(20);
+						body.destroy(new Error('Connection reset'));
+						expect(await result).to.be.instanceOf(Error);
+					}
+				});
+
+				it('should fail fetching contracts on a non-200 response', async () => {
+					await getMockServer()
+						.forGet(
+							`/repos/${contractRepository.owner}/${contractRepository.name}/tarball/`,
+						)
+						.forHostname('api.github.com')
+						.once()
+						.thenReply(404, 'Not Found');
+
+					let err;
+					try {
+						await fetchContractsLocally([contractRepository]);
+					} catch (e) {
+						err = e;
+					}
+					expect(err).to.be.instanceOf(Error);
+					expect(err.message).to.equal(
+						'Invalid response while fetching contracts: Not Found',
+					);
+				});
+
+				it('should abort the download when the contracts archive is invalid', async () => {
+					const tarballUrl = `https://api.github.com/repos/${contractRepository.owner}/${contractRepository.name}/tarball/`;
+					// A body that never ends, so the download only stops if the client
+					// aborts it. It is a gzip header followed by a deflate block of the
+					// reserved type, so the extraction fails as soon as it reads it
+					// (tar only reports other invalid archives once the input ends).
+					const body = new PassThrough();
+					body.write(
+						Buffer.concat([
+							Buffer.from([0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0x03]),
+							Buffer.alloc(4096, 0x07),
+						]),
+					);
+					const aborted: PromiseWithResolvers<void> = Promise.withResolvers();
+					// mockttp has no way to remove a listener, but resolving an already
+					// resolved promise in later tests is harmless
+					await getMockServer().on('abort', (req) => {
+						if (req.url === tarballUrl) {
+							aborted.resolve();
+						}
+					});
+					await getMockServer()
+						.forGet(new URL(tarballUrl).pathname)
+						.forHostname('api.github.com')
+						.once()
+						.thenStream(200, body);
+
+					try {
+						let err;
+						try {
+							await fetchContractsLocally([contractRepository]);
+						} catch (e) {
+							err = e;
+						}
+						expect(err).to.be.instanceOf(Error);
+						expect(err).to.have.property('code', 'Z_DATA_ERROR');
+						// Times out unless the download was aborted
+						await aborted.promise;
+					} finally {
+						body.destroy();
+					}
 				});
 
 				it('should update data as the contracts change', async () => {
