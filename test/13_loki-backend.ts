@@ -22,6 +22,8 @@ import type {
 } from '../src/features/device-logs/lib/struct.ts';
 import { setTimeout } from 'timers/promises';
 import { getMockServer } from './test-lib/mockttp-server.ts';
+import { mock } from 'node:test';
+import { LOKI_HISTORY_TIMEOUT } from '../src/lib/config.ts';
 
 const createLog = (
 	extra: Partial<InternalDeviceLog> = {},
@@ -366,6 +368,69 @@ export default () => {
 					expect(tracingSuppressedByPath.get('/traced')).to.equal(false);
 				});
 			});
+		});
+	});
+
+	describe('loki history requests', () => {
+		// The mock server stands in for Loki's query API, to set the responses
+		const createMockBackend = () =>
+			new LokiBackend({ queryAddress: `127.0.0.1:${getMockServer().port}` });
+		const forQuery = () =>
+			getMockServer().forGet('/loki/api/v1/query_range').once();
+
+		const historyError = async (loki: LokiBackend) => {
+			try {
+				await loki.history(createContext(), { count: 1000, start });
+			} catch (err) {
+				return err;
+			}
+			throw new Error('Expected fetching the history to fail');
+		};
+
+		it('should time out after LOKI_HISTORY_TIMEOUT', async () => {
+			const timeout = new AbortController();
+			const timeoutReason = new DOMException(
+				'The operation was aborted due to timeout',
+				'TimeoutError',
+			);
+			// Simulate the timeout firing once the request reaches Loki
+			await forQuery().thenCallback(() => {
+				timeout.abort(timeoutReason);
+				return { statusCode: 200, json: { data: { result: [] } } };
+			});
+
+			const loki = createMockBackend();
+			// The timeout is created synchronously, so the mock can be restored straight away,
+			// before any other code gets to call `AbortSignal.timeout`
+			const timeoutMock = mock.method(
+				AbortSignal,
+				'timeout',
+				() => timeout.signal,
+			);
+			const errPromise = historyError(loki);
+			timeoutMock.mock.restore();
+			expect(timeoutMock.mock.calls.map((c) => c.arguments)).to.deep.equal([
+				[LOKI_HISTORY_TIMEOUT],
+			]);
+			expect(await errPromise).to.equal(timeoutReason);
+		});
+
+		it('should fail with the status and body of an error response', async () => {
+			await forQuery().thenReply(500, 'too many outstanding requests');
+			const err = await historyError(createMockBackend());
+			expect(err).to.be.instanceOf(Error);
+			expect(err.message).to.equal(
+				'Failed to fetch loki history, statusCode=500, body=too many outstanding requests',
+			);
+		});
+
+		it('should fail when the response is not valid JSON', async () => {
+			await forQuery().thenReply(200, 'not json', {
+				'content-type': 'application/json',
+			});
+			const err = await historyError(createMockBackend());
+			expect(err).to.be.instanceOf(Error);
+			expect(err.message).to.match(/^Failed to read loki history response: /);
 		});
 	});
 };

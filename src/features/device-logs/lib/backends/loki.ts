@@ -105,14 +105,17 @@ export class LokiBackend implements DeviceLogsBackend {
 	private subscriptions: EventEmitter;
 	private pusher: LokiPusher;
 	private tailCalls: Map<string, WebSocket>;
+	private queryAddress: string;
 
 	constructor({
 		pusher = LOKI_PUSH_PROTOCOL === 'http'
 			? createHttpPusher()
 			: createGrpcPusher(),
-	}: { pusher?: LokiPusher } = {}) {
+		queryAddress = lokiQueryAddress,
+	}: { pusher?: LokiPusher; queryAddress?: string } = {}) {
 		this.subscriptions = new EventEmitter();
 		this.pusher = pusher;
+		this.queryAddress = queryAddress;
 		this.tailCalls = new Map();
 		this.push = backoff(this.push.bind(this), (err): boolean => {
 			incrementLokiPushErrorTotal(this.pusher.errorLabel(err));
@@ -136,7 +139,7 @@ export class LokiBackend implements DeviceLogsBackend {
 		{ count, start }: HistoryOpts,
 	): Promise<OutputDeviceLog[]> {
 		const res = await fetch(
-			`http://${lokiQueryAddress}/loki/api/v1/query_range?${querystring.stringify(
+			`http://${this.queryAddress}/loki/api/v1/query_range?${querystring.stringify(
 				{
 					query: this.getDeviceQuery(ctx),
 					limit: Number.isFinite(count) ? count : 1000,
@@ -240,7 +243,7 @@ export class LokiBackend implements DeviceLogsBackend {
 	private createTailCall(ctx: LokiLogContext, key: string) {
 		if (!this.tailCalls.has(key)) {
 			let ws: WebSocket | undefined = new WebSocket(
-				`ws://${lokiQueryAddress}/loki/api/v1/tail?${querystring.stringify({
+				`ws://${this.queryAddress}/loki/api/v1/tail?${querystring.stringify({
 					query: this.getDeviceQuery(ctx),
 					start: `${BigInt(Date.now()) * 1000000n}`,
 				})}`,
