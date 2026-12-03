@@ -285,6 +285,12 @@ export const createGenericApiKey = async (
 	);
 };
 
+/**
+ * Checks whether an api key has the given role, eg to tell device api keys apart from others.
+ * This does not authenticate the key and deliberately ignores its `expiry_date`: pass a key that
+ * has already been authenticated (eg `req.apiKey`), so that a key that pinejs still has cached as
+ * valid right after it expires gets the same role as the permissions it was authorized with.
+ */
 export const isApiKeyWithRole = (() => {
 	const authQuery = _.once(() =>
 		api.Auth.prepare(
