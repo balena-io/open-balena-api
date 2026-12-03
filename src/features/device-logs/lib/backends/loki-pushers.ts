@@ -27,6 +27,8 @@ export interface LokiPusher {
 	errorLabel(err: any): string;
 	/** Whether a failed push may succeed if it is retried */
 	isRetryable(err: any): boolean;
+	/** Whether a push failed because Loki didn't answer before its deadline */
+	isTimeout(err: any): boolean;
 }
 
 // invert status object for quick lookup of status identifier using status code
@@ -95,6 +97,7 @@ export const createGrpcPusher = ({
 			err.code ? statusKeys[err.code] : 'UNDEFINED',
 		isRetryable: (err: ServiceError) =>
 			[status.UNAVAILABLE, status.RESOURCE_EXHAUSTED].includes(err.code ?? -1),
+		isTimeout: (err: ServiceError) => err.code === status.DEADLINE_EXCEEDED,
 	};
 };
 
@@ -208,5 +211,6 @@ export const createHttpPusher = ({
 				: (err.code ?? 'UNDEFINED'),
 		isRetryable: (err: { code?: number | string }) =>
 			err.code != null && retryableHttpErrors.has(err.code),
+		isTimeout: (err: { code?: number | string }) => err.code === 'ETIMEDOUT',
 	};
 };

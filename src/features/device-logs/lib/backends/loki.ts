@@ -220,8 +220,9 @@ export class LokiBackend implements DeviceLogsBackend {
 		} catch (err) {
 			incrementPublishCallFailedTotal();
 			incrementPublishLogMessagesDropped(countLogs);
-			if (err.code !== 429) {
-				// Don't capture 429 errors as they are expected during rate limiting
+			// Don't capture 429 errors, which are expected during rate limiting, nor timeouts, which are expected whenever
+			// Loki is slow. Both are still counted by the push error and dropped log metrics
+			if (err.code !== 429 && !this.pusher.isTimeout(err)) {
 				captureException(err, `Failed to publish logs for device ${ctx.uuid}`);
 			}
 			throw new BadRequestError(
