@@ -4,9 +4,15 @@ import { waitFor } from './test-lib/common.ts';
 import * as versions from './test-lib/versions.ts';
 import * as config from '../src/lib/config.ts';
 import {
+	deleteImage,
+	getManifestDigest,
+	listRepoTags,
 	s3Client,
 	TEST_MOCK_ONLY as registryTestMockOnly,
 } from '../src/features/registry/registry.ts';
+import { getMockServer } from './test-lib/mockttp-server.ts';
+import { mock } from 'node:test';
+import type { RequestRuleBuilder } from 'mockttp';
 import { strict as assert } from 'node:assert';
 import { randomUUID } from 'node:crypto';
 import { permissions, sbvrUtils } from '@balena/pinejs';
@@ -400,6 +406,119 @@ export default () => {
 					});
 					await expectSettledTasks([image]);
 				});
+			});
+		});
+
+		describe('registry API requests', () => {
+			const repo = 'fetch-test/repo';
+			const digest = 'sha256:0123456789abcdef';
+			// Take precedence over the registry mock's catch-all rules
+			const PRIORITY = 2;
+			const registry = (rule: RequestRuleBuilder) =>
+				rule.forHostname(config.REGISTRY2_HOST).asPriority(PRIORITY);
+
+			for (const { title, forRequest, call } of [
+				{
+					title: 'deleteImage',
+					forRequest: () =>
+						getMockServer().forDelete(`/v2/${repo}/manifests/${digest}`),
+					call: () => deleteImage('token', repo, digest),
+				},
+				{
+					title: 'listRepoTags',
+					forRequest: () => getMockServer().forGet(`/v2/${repo}/tags/list`),
+					call: () => listRepoTags('token', repo),
+				},
+				{
+					title: 'getManifestDigest',
+					forRequest: () =>
+						getMockServer().forHead(`/v2/${repo}/manifests/latest`),
+					call: () => getManifestDigest('token', repo, 'latest'),
+				},
+			]) {
+				it(`${title} should time out after EXTERNAL_HTTP_TIMEOUT_MS`, async () => {
+					const timeout = new AbortController();
+					const timeoutReason = new DOMException(
+						'The operation was aborted due to timeout',
+						'TimeoutError',
+					);
+					// Simulate the timeout firing once the request reaches the registry
+					await registry(forRequest())
+						.once()
+						.thenCallback(() => {
+							timeout.abort(timeoutReason);
+							return { statusCode: 500 };
+						});
+
+					// The timeout is created synchronously, so the mock can be restored straight away,
+					// before any other code gets to call `AbortSignal.timeout`
+					const timeoutMock = mock.method(
+						AbortSignal,
+						'timeout',
+						() => timeout.signal,
+					);
+					// Handle the rejection straight away, so a failed assertion below can't leave it unhandled
+					const errPromise = call().then(
+						() => undefined,
+						(err: unknown) => err,
+					);
+					timeoutMock.mock.restore();
+					expect(timeoutMock.mock.calls.map((c) => c.arguments)).to.deep.equal([
+						[config.EXTERNAL_HTTP_TIMEOUT_MS],
+					]);
+
+					expect(await errPromise).to.equal(timeoutReason);
+				});
+			}
+
+			it('deleteImage should include the body of an error response in the error', async () => {
+				await registry(
+					getMockServer().forDelete(`/v2/${repo}/manifests/${digest}`),
+				)
+					.once()
+					.thenReply(500, 'storage failure');
+				let err;
+				try {
+					await deleteImage('token', repo, digest);
+				} catch (e) {
+					err = e;
+				}
+				expect(err).to.be.instanceOf(Error);
+				expect(err.message).to.equal(
+					`Failed to mark ${repo}/${digest} for deletion: [500] Internal Server Error storage failure`,
+				);
+			});
+
+			it('listRepoTags should include the body of an error response in the error', async () => {
+				await registry(getMockServer().forGet(`/v2/${repo}/tags/list`))
+					.once()
+					.thenReply(500, 'storage failure');
+				let err;
+				try {
+					await listRepoTags('token', repo);
+				} catch (e) {
+					err = e;
+				}
+				expect(err).to.be.instanceOf(Error);
+				expect(err.message).to.equal(
+					`Failed to list tags of ${repo}: [500] Internal Server Error storage failure`,
+				);
+			});
+
+			it('getManifestDigest should fail on an error response', async () => {
+				await registry(getMockServer().forHead(`/v2/${repo}/manifests/latest`))
+					.once()
+					.thenReply(500);
+				let err;
+				try {
+					await getManifestDigest('token', repo, 'latest');
+				} catch (e) {
+					err = e;
+				}
+				expect(err).to.be.instanceOf(Error);
+				expect(err.message).to.equal(
+					`Failed to resolve ${repo}:latest to a digest: [500] Internal Server Error`,
+				);
 			});
 		});
 	});
