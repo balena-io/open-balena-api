@@ -1,6 +1,7 @@
 import _ from 'lodash';
 import diagnosticsChannel from 'node:diagnostics_channel';
 import http from 'node:http';
+import net from 'node:net';
 import pTimeout from 'p-timeout';
 import { context } from '@opentelemetry/api';
 import { isTracingSuppressed } from '@opentelemetry/core';
@@ -8,7 +9,9 @@ import { expect } from 'chai';
 import { LokiBackend } from '../src/features/device-logs/lib/backends/loki.ts';
 import { encodePushRequest } from '../src/features/device-logs/lib/backends/loki-push-request.ts';
 import type { LokiStream } from '../src/features/device-logs/lib/backends/loki-push-request.ts';
+import type { LokiPusher } from '../src/features/device-logs/lib/backends/loki-pushers.ts';
 import {
+	createGrpcPusher,
 	createHttpPusher,
 	LokiHttpPushError,
 } from '../src/features/device-logs/lib/backends/loki-pushers.ts';
@@ -21,6 +24,8 @@ import type {
 	OutputDeviceLog,
 } from '../src/features/device-logs/lib/struct.ts';
 import { setTimeout } from 'timers/promises';
+import { once } from 'node:events';
+import { status } from '@grpc/grpc-js';
 import { getMockServer } from './test-lib/mockttp-server.ts';
 import { mock } from 'node:test';
 import { LOKI_HISTORY_TIMEOUT } from '../src/lib/config.ts';
@@ -58,6 +63,19 @@ const createContext = (extra = {}): LogContext & LokiLogContext => {
 };
 
 const start = Date.now();
+
+const pushError = async (
+	pusher: LokiPusher,
+	streams: LokiStream[],
+	deadline = Date.now() + 1000,
+) => {
+	try {
+		await pusher.push('42', streams, deadline);
+	} catch (err) {
+		return err;
+	}
+	throw new Error('Expected the push to fail');
+};
 
 export default () => {
 	describe('loki backend', () => {
@@ -221,19 +239,6 @@ export default () => {
 	});
 
 	describe('loki http push', () => {
-		const pushError = async (
-			pusher: ReturnType<typeof createHttpPusher>,
-			streams: LokiStream[],
-			deadline = Date.now() + 1000,
-		) => {
-			try {
-				await pusher.push('42', streams, deadline);
-			} catch (err) {
-				return err;
-			}
-			throw new Error('Expected the push to fail');
-		};
-
 		it('should store and retrieve device logs pushed over HTTP', async () => {
 			const loki = new LokiBackend({ pusher: createHttpPusher() });
 			const ctx = createContext();
@@ -308,6 +313,7 @@ export default () => {
 				const err = await pushError(pusher, streams);
 				expect(err).to.have.property('code', 503);
 				expect(pusher.isRetryable(err)).to.equal(true);
+				expect(pusher.isTimeout(err)).to.equal(false);
 			});
 
 			it('should fail pushes that are still waiting for a response at the deadline', async () => {
@@ -317,6 +323,56 @@ export default () => {
 				expect(err).to.have.property('code', 'ETIMEDOUT');
 				expect(pusher.errorLabel(err)).to.equal('ETIMEDOUT');
 				expect(pusher.isRetryable(err)).to.equal(false);
+				expect(pusher.isTimeout(err)).to.equal(true);
+			});
+
+			describe('publish errors', () => {
+				const publishWithConsoleErrorSpy = async () => {
+					const loki = new LokiBackend({ pusher: createMockPusher() });
+					const consoleError = mock.method(console, 'error', () => {
+						// Silence the expected error logs
+					});
+					try {
+						await loki.publish(createContext(), [createLog()]);
+					} catch (err) {
+						return {
+							err,
+							// Only the publish's own captures, as the rest of the app may log errors meanwhile
+							messages: consoleError.mock.calls
+								.map((call) => call.arguments[1])
+								.filter(
+									(message) =>
+										typeof message === 'string' &&
+										message.startsWith('Failed to publish logs'),
+								),
+						};
+					} finally {
+						consoleError.mock.restore();
+					}
+					throw new Error('Expected the publish to fail');
+				};
+
+				it('should capture pushes that Loki rejects', async () => {
+					await forPush().thenReply(500);
+					const { err, messages } = await publishWithConsoleErrorSpy();
+					expect(err).to.have.property(
+						'message',
+						'Failed to publish logs for device 1',
+					);
+					expect(messages).to.deep.equal([
+						'Failed to publish logs for device 1',
+					]);
+				});
+
+				it('should not capture pushes that time out', async () => {
+					await forPush().thenTimeout();
+					const { err, messages } = await publishWithConsoleErrorSpy();
+					expect(err).to.have.property(
+						'message',
+						'Failed to publish logs for device 1',
+					);
+					expect(messages).to.deep.equal([]);
+				});
 			});
 
 			describe('tracing', () => {
@@ -431,6 +487,33 @@ export default () => {
 			const err = await historyError(createMockBackend());
 			expect(err).to.be.instanceOf(Error);
 			expect(err.message).to.match(/^Failed to read loki history response: /);
+		});
+	});
+
+	describe('loki grpc push', () => {
+		it('should fail pushes that are still connecting at the deadline as timeouts', async () => {
+			// A server that accepts connections but never completes the HTTP/2 handshake, so the push can only end at
+			// its deadline
+			const sockets = new Set<net.Socket>();
+			const server = net.createServer((socket) => sockets.add(socket));
+			server.listen(0, '127.0.0.1');
+			await once(server, 'listening');
+			try {
+				const pusher = createGrpcPusher({
+					host: '127.0.0.1',
+					port: (server.address() as net.AddressInfo).port,
+				});
+				const err = await pushError(pusher, [], Date.now() + 100);
+				expect(err).to.have.property('code', status.DEADLINE_EXCEEDED);
+				expect(pusher.errorLabel(err)).to.equal('DEADLINE_EXCEEDED');
+				expect(pusher.isRetryable(err)).to.equal(false);
+				expect(pusher.isTimeout(err)).to.equal(true);
+			} finally {
+				for (const socket of sockets) {
+					socket.destroy();
+				}
+				server.close();
+			}
 		});
 	});
 };
