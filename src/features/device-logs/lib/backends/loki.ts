@@ -73,16 +73,18 @@ function backoff<T extends (...args: any[]) => any>(
 		let nextBackoff = MIN_BACKOFF;
 		let prevBackoff = MIN_BACKOFF;
 		while (true) {
+			let remaining;
 			try {
 				return await fn(...args);
 			} catch (err) {
 				if (!retryIf(err)) {
 					throw err;
 				}
-			}
-			const remaining = giveUpAt - performance.now();
-			if (remaining <= 0) {
-				throw new Error('Backoff exceeded');
+				remaining = giveUpAt - performance.now();
+				if (remaining <= 0) {
+					// Include the last error in the message, as `captureException` only logs the message and stack
+					throw new Error(`Backoff exceeded: ${err.message}`, { cause: err });
+				}
 			}
 			await setTimeout(Math.min(nextBackoff, remaining));
 			// fibonacci

@@ -376,16 +376,19 @@ export default () => {
 				try {
 					await loki.publish(createContext(), [createLog()]);
 				} catch (err) {
+					// Only the publish's own captures, as the rest of the app may log errors meanwhile
+					const captures = consoleError.mock.calls
+						.map((call) => call.arguments)
+						.filter(
+							([, message]) =>
+								typeof message === 'string' &&
+								message.startsWith('Failed to publish logs'),
+						);
 					return {
 						err,
-						// Only the publish's own captures, as the rest of the app may log errors meanwhile
-						messages: consoleError.mock.calls
-							.map((call) => call.arguments[1])
-							.filter(
-								(message) =>
-									typeof message === 'string' &&
-									message.startsWith('Failed to publish logs'),
-							),
+						messages: captures.map(([, message]) => message),
+						// The message of each captured error
+						errorMessages: captures.map(([, , errorMessage]) => errorMessage),
 					};
 				} finally {
 					consoleError.mock.restore();
@@ -454,9 +457,14 @@ export default () => {
 				});
 
 				it('should keep retrying until retriesMaxDuration, with a last attempt then', async () => {
-					const endpoint = await forLokiPush().always().thenReply(500);
+					const endpoint = await forLokiPush()
+						.always()
+						.thenReply(
+							500,
+							'rpc error: code = Unknown desc = Ingester is shutting down',
+						);
 					const startedAt = Date.now();
-					const { err, messages } =
+					const { err, messages, errorMessages } =
 						await publishWithConsoleErrorSpy(createRetryingLoki());
 					expect(err).to.have.property(
 						'message',
@@ -464,6 +472,10 @@ export default () => {
 					);
 					expect(messages).to.deep.equal([
 						'Failed to publish logs for device 1',
+					]);
+					// The captured error says what the last attempt failed with
+					expect(errorMessages).to.deep.equal([
+						'Backoff exceeded: Loki push failed with status 500: rpc error: code = Unknown desc = Ingester is shutting down',
 					]);
 					// Attempts at about 0, 100, 300 and 450 ms: the third wait (300 ms) is cut short to end at the 450 ms limit,
 					// rather than being skipped (no attempt at the limit) or waited in full (an attempt at about 600 ms)
