@@ -316,6 +316,36 @@ export default () => {
 				expect(pusher.isTimeout(err)).to.equal(false);
 			});
 
+			// The errors that Loki's distributor answers with a 500 when the stream's ingester can't take it
+			for (const body of [
+				'rpc error: code = Unknown desc = Ingester is shutting down',
+				'at least 1 live replicas required, could only find 0 - unhealthy instances: 10.0.0.1:9095',
+			]) {
+				it(`should treat a 500 as retryable: ${body}`, async () => {
+					await forPush().thenReply(500, body);
+					const pusher = createMockPusher();
+					const err = await pushError(pusher, streams);
+					expect(err).to.be.instanceOf(LokiHttpPushError);
+					expect(err).to.have.property('code', 500);
+					expect(err.message).to.equal(
+						`Loki push failed with status 500: ${body}`,
+					);
+					expect(pusher.errorLabel(err)).to.equal('HTTP_500');
+					expect(pusher.isRetryable(err)).to.equal(true);
+					expect(pusher.isTimeout(err)).to.equal(false);
+				});
+			}
+
+			for (const statusCode of [400, 413, 429]) {
+				it(`should not treat a ${statusCode} as retryable`, async () => {
+					await forPush().thenReply(statusCode);
+					const pusher = createMockPusher();
+					const err = await pushError(pusher, streams);
+					expect(err).to.have.property('code', statusCode);
+					expect(pusher.isRetryable(err)).to.equal(false);
+				});
+			}
+
 			it('should fail pushes that are still waiting for a response at the deadline', async () => {
 				await forPush().thenTimeout();
 				const pusher = createMockPusher();
