@@ -411,7 +411,13 @@ export default () => {
 
 				it('should not capture pushes that time out', async () => {
 					await forPush().thenTimeout();
-					const { err, messages } = await publishWithConsoleErrorSpy();
+					const { err, messages } = await publishWithConsoleErrorSpy(
+						new LokiBackend({
+							pusher: createMockPusher(),
+							retriesEnabled: false,
+							pushTimeout: 100,
+						}),
+					);
 					expect(err).to.have.property(
 						'message',
 						'Failed to publish logs for device 1',

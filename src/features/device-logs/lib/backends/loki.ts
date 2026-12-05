@@ -122,6 +122,7 @@ export class LokiBackend implements DeviceLogsBackend {
 	private pusher: LokiPusher;
 	private tailCalls: Map<string, WebSocket>;
 	private queryAddress: string;
+	private pushTimeout: number;
 
 	constructor({
 		pusher = LOKI_PUSH_PROTOCOL === 'http'
@@ -130,15 +131,18 @@ export class LokiBackend implements DeviceLogsBackend {
 		queryAddress = lokiQueryAddress,
 		retriesEnabled = LOKI_RETRIES_ENABLED,
 		retriesMaxDuration = LOKI_RETRIES_MAX_DURATION,
+		pushTimeout = LOKI_PUSH_TIMEOUT,
 	}: {
 		pusher?: LokiPusher;
 		queryAddress?: string;
 		retriesEnabled?: boolean;
 		retriesMaxDuration?: number;
+		pushTimeout?: number;
 	} = {}) {
 		this.subscriptions = new EventEmitter();
 		this.pusher = pusher;
 		this.queryAddress = queryAddress;
+		this.pushTimeout = pushTimeout;
 		this.tailCalls = new Map();
 		this.push = backoff(
 			this.push.bind(this),
@@ -262,7 +266,7 @@ export class LokiBackend implements DeviceLogsBackend {
 		incrementLokiPushTotal();
 		const startAt = Date.now();
 		try {
-			await this.pusher.push(ctx.orgId, [stream], startAt + LOKI_PUSH_TIMEOUT);
+			await this.pusher.push(ctx.orgId, [stream], startAt + this.pushTimeout);
 		} finally {
 			updateLokiPushDurationHistogram(Date.now() - startAt);
 		}
