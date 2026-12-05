@@ -95,8 +95,12 @@ export const createGrpcPusher = ({
 			}),
 		errorLabel: (err: ServiceError) =>
 			err.code ? statusKeys[err.code] : 'UNDEFINED',
+		// UNKNOWN is how Loki's distributor answers for errors that aren't client errors (those have an HTTP status as
+		// their code), such as the stream's ingester shutting down or having left the ring, see `retryableHttpErrors`
 		isRetryable: (err: ServiceError) =>
-			[status.UNAVAILABLE, status.RESOURCE_EXHAUSTED].includes(err.code ?? -1),
+			[status.UNAVAILABLE, status.RESOURCE_EXHAUSTED, status.UNKNOWN].includes(
+				err.code ?? -1,
+			),
 		isTimeout: (err: ServiceError) => err.code === status.DEADLINE_EXCEEDED,
 	};
 };

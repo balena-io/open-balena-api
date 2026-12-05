@@ -25,7 +25,12 @@ import type {
 } from '../src/features/device-logs/lib/struct.ts';
 import { setTimeout } from 'timers/promises';
 import { once } from 'node:events';
-import { status } from '@grpc/grpc-js';
+import { Server, ServerCredentials, status } from '@grpc/grpc-js';
+import type {
+	sendUnaryData,
+	ServerUnaryCall,
+	ServiceError,
+} from '@grpc/grpc-js';
 import { getMockServer } from './test-lib/mockttp-server.ts';
 import { mock } from 'node:test';
 import { LOKI_HISTORY_TIMEOUT } from '../src/lib/config.ts';
@@ -544,6 +549,84 @@ export default () => {
 				}
 				server.close();
 			}
+		});
+
+		describe('errors', () => {
+			// A gRPC server standing in for Loki's push service, failing every push with the given status
+			const withFailingPushServer = async (
+				pushStatus: Partial<ServiceError>,
+				fn: (pusher: LokiPusher) => Promise<void>,
+			) => {
+				const server = new Server();
+				server.addService(
+					{
+						push: {
+							path: '/logproto.Pusher/Push',
+							requestStream: false,
+							responseStream: false,
+							requestDeserialize: (body: Buffer) => body,
+							requestSerialize: (body: Buffer) => body,
+							responseSerialize: () => Buffer.alloc(0),
+							responseDeserialize: () => ({}),
+						},
+					},
+					{
+						push: (
+							_call: ServerUnaryCall<Buffer, object>,
+							callback: sendUnaryData<object>,
+						) => {
+							callback(pushStatus);
+						},
+					},
+				);
+				const port = await new Promise<number>((resolve, reject) => {
+					server.bindAsync(
+						'127.0.0.1:0',
+						ServerCredentials.createInsecure(),
+						(err, boundPort) => {
+							if (err) {
+								reject(err);
+							} else {
+								resolve(boundPort);
+							}
+						},
+					);
+				});
+				try {
+					await fn(createGrpcPusher({ host: '127.0.0.1', port }));
+				} finally {
+					server.forceShutdown();
+				}
+			};
+
+			it('should treat UNKNOWN as retryable, as Loki answers that when the ingester is shutting down', async () => {
+				await withFailingPushServer(
+					{ code: status.UNKNOWN, details: 'Ingester is shutting down' },
+					async (pusher) => {
+						const err = await pushError(pusher, []);
+						expect(err).to.have.property('code', status.UNKNOWN);
+						expect(err).to.have.property(
+							'details',
+							'Ingester is shutting down',
+						);
+						expect(pusher.errorLabel(err)).to.equal('UNKNOWN');
+						expect(pusher.isRetryable(err)).to.equal(true);
+						expect(pusher.isTimeout(err)).to.equal(false);
+					},
+				);
+			});
+
+			it('should not treat a client error as retryable', async () => {
+				// Loki answers client errors with their HTTP status as the gRPC code
+				await withFailingPushServer(
+					{ code: 400 as status, details: 'error parsing labels' },
+					async (pusher) => {
+						const err = await pushError(pusher, []);
+						expect(err).to.have.property('code', 400);
+						expect(pusher.isRetryable(err)).to.equal(false);
+					},
+				);
+			});
 		});
 	});
 };
