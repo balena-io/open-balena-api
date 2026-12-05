@@ -5,6 +5,7 @@ import {
 	LOKI_QUERY_HOST,
 	LOKI_QUERY_HTTP_PORT,
 	LOKI_RETRIES_ENABLED,
+	LOKI_RETRIES_MAX_DURATION,
 	LOKI_PUSH_PROTOCOL,
 	LOKI_PUSH_TIMEOUT,
 	LOKI_HISTORY_TIMEOUT,
@@ -52,31 +53,44 @@ interface LokiDeviceLog extends Omit<InternalDeviceLog, 'nanoTimestamp'> {
 const lokiQueryAddress = `${LOKI_QUERY_HOST}:${LOKI_QUERY_HTTP_PORT}`;
 
 const MIN_BACKOFF = 100;
+// The longest wait between retries, so that a recovered Loki is noticed soon
 const MAX_BACKOFF = 10 * 1000;
 const VERSION = 2;
 
+/**
+ * Retries `fn` for as long as `retryIf` its error, for up to `maxDuration` ms from the first attempt, waiting between
+ * attempts for Fibonacci delays capped at MAX_BACKOFF. The last wait is cut short to end at `maxDuration`, so that the
+ * final attempt is made then rather than the time being spent waiting for nothing.
+ */
 function backoff<T extends (...args: any[]) => any>(
 	fn: T,
 	retryIf: (err: Error) => boolean,
+	maxDuration: number,
 ) {
 	return async (...args: Parameters<T>): Promise<Awaited<ReturnType<T>>> => {
+		// A monotonic clock, so that changes to the system time can't stretch or cut short the retries
+		const giveUpAt = performance.now() + maxDuration;
 		let nextBackoff = MIN_BACKOFF;
 		let prevBackoff = MIN_BACKOFF;
-		while (nextBackoff <= MAX_BACKOFF) {
+		while (true) {
 			try {
 				return await fn(...args);
 			} catch (err) {
-				if (retryIf(err)) {
-					await setTimeout(nextBackoff);
-					// fibonacci
-					nextBackoff = nextBackoff + prevBackoff;
-					prevBackoff = nextBackoff - prevBackoff;
-				} else {
+				if (!retryIf(err)) {
 					throw err;
 				}
 			}
+			const remaining = giveUpAt - performance.now();
+			if (remaining <= 0) {
+				throw new Error('Backoff exceeded');
+			}
+			await setTimeout(Math.min(nextBackoff, remaining));
+			// fibonacci
+			[prevBackoff, nextBackoff] = [
+				nextBackoff,
+				Math.min(nextBackoff + prevBackoff, MAX_BACKOFF),
+			];
 		}
-		throw Error(`Backoff exceeded`);
 	};
 }
 
@@ -112,15 +126,26 @@ export class LokiBackend implements DeviceLogsBackend {
 			? createHttpPusher()
 			: createGrpcPusher(),
 		queryAddress = lokiQueryAddress,
-	}: { pusher?: LokiPusher; queryAddress?: string } = {}) {
+		retriesEnabled = LOKI_RETRIES_ENABLED,
+		retriesMaxDuration = LOKI_RETRIES_MAX_DURATION,
+	}: {
+		pusher?: LokiPusher;
+		queryAddress?: string;
+		retriesEnabled?: boolean;
+		retriesMaxDuration?: number;
+	} = {}) {
 		this.subscriptions = new EventEmitter();
 		this.pusher = pusher;
 		this.queryAddress = queryAddress;
 		this.tailCalls = new Map();
-		this.push = backoff(this.push.bind(this), (err): boolean => {
-			incrementLokiPushErrorTotal(this.pusher.errorLabel(err));
-			return LOKI_RETRIES_ENABLED && this.pusher.isRetryable(err);
-		});
+		this.push = backoff(
+			this.push.bind(this),
+			(err): boolean => {
+				incrementLokiPushErrorTotal(this.pusher.errorLabel(err));
+				return retriesEnabled && this.pusher.isRetryable(err);
+			},
+			retriesMaxDuration,
+		);
 	}
 
 	public readonly available = true;

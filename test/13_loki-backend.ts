@@ -3,6 +3,7 @@ import diagnosticsChannel from 'node:diagnostics_channel';
 import http from 'node:http';
 import net from 'node:net';
 import pTimeout from 'p-timeout';
+import * as mockttp from 'mockttp';
 import { context } from '@opentelemetry/api';
 import { isTracingSuppressed } from '@opentelemetry/core';
 import { expect } from 'chai';
@@ -361,32 +362,38 @@ export default () => {
 				expect(pusher.isTimeout(err)).to.equal(true);
 			});
 
-			describe('publish errors', () => {
-				const publishWithConsoleErrorSpy = async () => {
-					const loki = new LokiBackend({ pusher: createMockPusher() });
-					const consoleError = mock.method(console, 'error', () => {
-						// Silence the expected error logs
-					});
-					try {
-						await loki.publish(createContext(), [createLog()]);
-					} catch (err) {
-						return {
-							err,
-							// Only the publish's own captures, as the rest of the app may log errors meanwhile
-							messages: consoleError.mock.calls
-								.map((call) => call.arguments[1])
-								.filter(
-									(message) =>
-										typeof message === 'string' &&
-										message.startsWith('Failed to publish logs'),
-								),
-						};
-					} finally {
-						consoleError.mock.restore();
-					}
-					throw new Error('Expected the publish to fail');
-				};
+			// Publishes, expecting it to fail, and returns the error with the messages captured for it
+			const publishWithConsoleErrorSpy = async (
+				// Retries disabled whatever LOKI_RETRIES_ENABLED says, as a retried push would miss the `once` rules
+				loki = new LokiBackend({
+					pusher: createMockPusher(),
+					retriesEnabled: false,
+				}),
+			) => {
+				const consoleError = mock.method(console, 'error', () => {
+					// Silence the expected error logs
+				});
+				try {
+					await loki.publish(createContext(), [createLog()]);
+				} catch (err) {
+					return {
+						err,
+						// Only the publish's own captures, as the rest of the app may log errors meanwhile
+						messages: consoleError.mock.calls
+							.map((call) => call.arguments[1])
+							.filter(
+								(message) =>
+									typeof message === 'string' &&
+									message.startsWith('Failed to publish logs'),
+							),
+					};
+				} finally {
+					consoleError.mock.restore();
+				}
+				throw new Error('Expected the publish to fail');
+			};
 
+			describe('publish errors', () => {
 				it('should capture pushes that Loki rejects', async () => {
 					await forPush().thenReply(500);
 					const { err, messages } = await publishWithConsoleErrorSpy();
@@ -407,6 +414,81 @@ export default () => {
 						'Failed to publish logs for device 1',
 					);
 					expect(messages).to.deep.equal([]);
+				});
+			});
+
+			describe('retries', () => {
+				// A Loki mock of its own, so that rules answering every push can be reset without affecting other specs
+				const lokiMock = mockttp.getLocal();
+				before(async () => {
+					await lokiMock.start();
+				});
+				afterEach(() => {
+					lokiMock.reset();
+				});
+				after(async () => {
+					await lokiMock.stop();
+				});
+				const forLokiPush = () => lokiMock.forPost('/loki/api/v1/push');
+				const createRetryingLoki = () =>
+					new LokiBackend({
+						pusher: createHttpPusher({
+							host: '127.0.0.1',
+							port: lokiMock.port,
+						}),
+						retriesEnabled: true,
+						retriesMaxDuration: 450,
+					});
+
+				it('should retry pushes that fail with a 500 until they succeed', async () => {
+					const failed = await forLokiPush()
+						.once()
+						.thenReply(
+							500,
+							'rpc error: code = Unknown desc = Ingester is shutting down',
+						);
+					const succeeded = await forLokiPush().once().thenReply(204);
+					await createRetryingLoki().publish(createContext(), [createLog()]);
+					expect(await failed.getSeenRequests()).to.have.lengthOf(1);
+					expect(await succeeded.getSeenRequests()).to.have.lengthOf(1);
+				});
+
+				it('should keep retrying until retriesMaxDuration, with a last attempt then', async () => {
+					const endpoint = await forLokiPush().always().thenReply(500);
+					const startedAt = Date.now();
+					const { err, messages } =
+						await publishWithConsoleErrorSpy(createRetryingLoki());
+					expect(err).to.have.property(
+						'message',
+						'Failed to publish logs for device 1',
+					);
+					expect(messages).to.deep.equal([
+						'Failed to publish logs for device 1',
+					]);
+					// Attempts at about 0, 100, 300 and 450 ms: the third wait (300 ms) is cut short to end at the 450 ms limit,
+					// rather than being skipped (no attempt at the limit) or waited in full (an attempt at about 600 ms)
+					const requests = await endpoint.getSeenRequests();
+					expect(requests).to.have.length.of.at.least(3);
+					const lastAttemptAt = Math.max(
+						...requests.map(({ timingEvents }) => timingEvents.startTime),
+					);
+					// A little slack below the limit for timers rounded to the ms
+					expect(lastAttemptAt - startedAt)
+						.to.be.at.least(445)
+						.and.below(590);
+				});
+
+				it('should not retry pushes that Loki rejects with a 4xx', async () => {
+					const endpoint = await forLokiPush()
+						.always()
+						.thenReply(400, 'error parsing labels');
+					const { err } =
+						await publishWithConsoleErrorSpy(createRetryingLoki());
+					expect(err).to.have.property(
+						'message',
+						'Failed to publish logs for device 1',
+					);
+					expect(await endpoint.getSeenRequests()).to.have.lengthOf(1);
 				});
 			});
 
