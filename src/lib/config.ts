@@ -365,8 +365,16 @@ if (LOGS_LOKI_ENABLED && (!LOKI_INGESTER_HOST || !LOKI_QUERY_HOST)) {
 
 // Retries disabled so that writes to Redis are not delayed on Loki error
 export const LOKI_RETRIES_ENABLED = boolVar('LOKI_RETRIES_ENABLED', false);
-// Timeout set to 1s so that writes to Redis are not delayed if Loki is slow
-export const LOKI_PUSH_TIMEOUT = intVar('LOKI_PUSH_TIMEOUT', 1000);
+// How long a publish keeps retrying failed Loki pushes, in ms. Without replication a stream's pushes fail while its
+// ingester shuts down, and after a crash until the ingester is removed from the ring, which `autoforget_unhealthy`
+// does after the ring's heartbeat timeout (1m by default)
+export const LOKI_RETRIES_MAX_DURATION = intVar(
+	'LOKI_RETRIES_MAX_DURATION',
+	75 * 1000,
+);
+// Longer than Loki's distributor waits for an ingester (`ingester_client.remote_timeout`, 5s by default), so that a push
+// to an ingester that doesn't answer fails with Loki's 500, which can be retried, rather than timing out here first
+export const LOKI_PUSH_TIMEOUT = intVar('LOKI_PUSH_TIMEOUT', 7000);
 
 // control the percent of logs written to redis when running as a secondary backend
 export const LOGS_REDIS_WRITE_PCT = intVar('LOGS_REDIS_WRITE_PCT', 100);

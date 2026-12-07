@@ -5,6 +5,7 @@ import {
 	LOKI_QUERY_HOST,
 	LOKI_QUERY_HTTP_PORT,
 	LOKI_RETRIES_ENABLED,
+	LOKI_RETRIES_MAX_DURATION,
 	LOKI_PUSH_PROTOCOL,
 	LOKI_PUSH_TIMEOUT,
 	LOKI_HISTORY_TIMEOUT,
@@ -52,31 +53,46 @@ interface LokiDeviceLog extends Omit<InternalDeviceLog, 'nanoTimestamp'> {
 const lokiQueryAddress = `${LOKI_QUERY_HOST}:${LOKI_QUERY_HTTP_PORT}`;
 
 const MIN_BACKOFF = 100;
+// The longest wait between retries, so that a recovered Loki is noticed soon
 const MAX_BACKOFF = 10 * 1000;
 const VERSION = 2;
 
+/**
+ * Retries `fn` for as long as `retryIf` its error, for up to `maxDuration` ms from the first attempt, waiting between
+ * attempts for Fibonacci delays capped at MAX_BACKOFF. The last wait is cut short to end at `maxDuration`, so that the
+ * final attempt is made then rather than the time being spent waiting for nothing.
+ */
 function backoff<T extends (...args: any[]) => any>(
 	fn: T,
 	retryIf: (err: Error) => boolean,
+	maxDuration: number,
 ) {
 	return async (...args: Parameters<T>): Promise<Awaited<ReturnType<T>>> => {
+		// A monotonic clock, so that changes to the system time can't stretch or cut short the retries
+		const giveUpAt = performance.now() + maxDuration;
 		let nextBackoff = MIN_BACKOFF;
 		let prevBackoff = MIN_BACKOFF;
-		while (nextBackoff <= MAX_BACKOFF) {
+		while (true) {
+			let remaining;
 			try {
 				return await fn(...args);
 			} catch (err) {
-				if (retryIf(err)) {
-					await setTimeout(nextBackoff);
-					// fibonacci
-					nextBackoff = nextBackoff + prevBackoff;
-					prevBackoff = nextBackoff - prevBackoff;
-				} else {
+				if (!retryIf(err)) {
 					throw err;
 				}
+				remaining = giveUpAt - performance.now();
+				if (remaining <= 0) {
+					// Include the last error in the message, as `captureException` only logs the message and stack
+					throw new Error(`Backoff exceeded: ${err.message}`, { cause: err });
+				}
 			}
+			await setTimeout(Math.min(nextBackoff, remaining));
+			// fibonacci
+			[prevBackoff, nextBackoff] = [
+				nextBackoff,
+				Math.min(nextBackoff + prevBackoff, MAX_BACKOFF),
+			];
 		}
-		throw Error(`Backoff exceeded`);
 	};
 }
 
@@ -106,21 +122,36 @@ export class LokiBackend implements DeviceLogsBackend {
 	private pusher: LokiPusher;
 	private tailCalls: Map<string, WebSocket>;
 	private queryAddress: string;
+	private pushTimeout: number;
 
 	constructor({
 		pusher = LOKI_PUSH_PROTOCOL === 'http'
 			? createHttpPusher()
 			: createGrpcPusher(),
 		queryAddress = lokiQueryAddress,
-	}: { pusher?: LokiPusher; queryAddress?: string } = {}) {
+		retriesEnabled = LOKI_RETRIES_ENABLED,
+		retriesMaxDuration = LOKI_RETRIES_MAX_DURATION,
+		pushTimeout = LOKI_PUSH_TIMEOUT,
+	}: {
+		pusher?: LokiPusher;
+		queryAddress?: string;
+		retriesEnabled?: boolean;
+		retriesMaxDuration?: number;
+		pushTimeout?: number;
+	} = {}) {
 		this.subscriptions = new EventEmitter();
 		this.pusher = pusher;
 		this.queryAddress = queryAddress;
+		this.pushTimeout = pushTimeout;
 		this.tailCalls = new Map();
-		this.push = backoff(this.push.bind(this), (err): boolean => {
-			incrementLokiPushErrorTotal(this.pusher.errorLabel(err));
-			return LOKI_RETRIES_ENABLED && this.pusher.isRetryable(err);
-		});
+		this.push = backoff(
+			this.push.bind(this),
+			(err): boolean => {
+				incrementLokiPushErrorTotal(this.pusher.errorLabel(err));
+				return retriesEnabled && this.pusher.isRetryable(err);
+			},
+			retriesMaxDuration,
+		);
 	}
 
 	public readonly available = true;
@@ -235,7 +266,7 @@ export class LokiBackend implements DeviceLogsBackend {
 		incrementLokiPushTotal();
 		const startAt = Date.now();
 		try {
-			await this.pusher.push(ctx.orgId, [stream], startAt + LOKI_PUSH_TIMEOUT);
+			await this.pusher.push(ctx.orgId, [stream], startAt + this.pushTimeout);
 		} finally {
 			updateLokiPushDurationHistogram(Date.now() - startAt);
 		}
