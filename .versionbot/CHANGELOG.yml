@@ -1,4 +1,88 @@
 - commits:
+    - subject: "Loki: raise the default `LOKI_PUSH_TIMEOUT` to 7s"
+      hash: d062d61bc179a1be60399e3457bc3ee2cf8184a9
+      body: |
+        Loki's distributor waits up to `ingester_client.remote_timeout` (5s by
+        default) for an ingester, then answers the push with a 500, which is
+        retried. With a push timeout of 5s or less, a push to an ingester that
+        doesn't answer (e.g. one that crashed while its connections hang) timed
+        out in the API first, and timeouts aren't retried, so its logs were
+        dropped. The default is now 7s, so that Loki's 500 arrives first.
+        `LokiBackend` takes the push timeout as an option so that tests can
+        keep a short one.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+    - subject: "Loki: say what failed when push retries run out"
+      hash: d9caca4d93a99a992ff732dbdae7fef133801913
+      body: |
+        When retries of a push ran out, the publish captured a bare "Backoff
+        exceeded" error, so Sentry didn't show what Loki had answered (e.g. its
+        status and "at least 1 live replicas required"). That error now
+        includes the last attempt's error in its message, as `captureException`
+        only logs the message and stack, and keeps it as its `cause`.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+    - subject: "Loki: retry pushes for up to `LOKI_RETRIES_MAX_DURATION`"
+      hash: a52f9e840c2c9d3b4c043e23273f6787a5b91d88
+      body: |
+        Retries of a failed push stopped once the next Fibonacci delay passed
+        10s, which gave 10 attempts within about 14s, and then waited another
+        8.9s before failing without trying again. Without replication that is
+        too short for a stream whose ingester has crashed, as its pushes fail
+        until the ingester is removed from the ring, which Loki's
+        `autoforget_unhealthy` does after the ring's 1m heartbeat timeout.
+
+        Retries now continue for up to `LOKI_RETRIES_MAX_DURATION` ms from the
+        first attempt (75s by default), with each delay capped at 10s so that a
+        recovered Loki is noticed soon. The last delay is cut short to end at
+        the limit, so the final attempt is made then rather than the time being
+        spent waiting for nothing. `LokiBackend` takes the retry settings as
+        options so that tests can enable retries with a short limit.
+      footer:
+        Change-type: minor
+        change-type: minor
+      author: Pagan Gazzard
+      nested: []
+    - subject: "Loki: retry gRPC pushes that fail with UNKNOWN"
+      hash: 124731229ac9abb9fbbb3e0d7545a4d1ee93f86c
+      body: |
+        Over gRPC, Loki's distributor answers client errors with their HTTP
+        status as the code (e.g. 400), and passes other errors through as
+        UNKNOWN, including a stream's ingester shutting down or having left the
+        ring. Those are what the HTTP pusher now retries as a 500, so the gRPC
+        pusher retries UNKNOWN, when `LOKI_RETRIES_ENABLED`, to match.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+    - subject: "Loki: retry HTTP pushes that fail with a 500"
+      hash: 32ef2ed4606966d1e1d86646f5d4cff6b1e031c3
+      body: |
+        Loki's distributor answers a push with a 500 for any error that isn't a
+        client error, which it answers with a 4xx. That includes the errors for
+        a stream whose ingester can't take it: "Ingester is shutting down" while
+        a write pod stops, then "at least 1 live replicas required" until the
+        ingester leaves the ring and the stream moves to another one. With
+        replication the write quorum absorbed these, but with a replication
+        factor of 1 they reach the API, which dropped those logs because only
+        502, 503 and 504 were retryable. A 500 is now retried as well, when
+        `LOKI_RETRIES_ENABLED`.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+  version: 53.1.0
+  title: ""
+  date: 2026-12-07T16:27:26.071Z
+- commits:
     - subject: Update dependency pinejs-client-supertest to v4.0.9
       hash: 38fad067b749f47db8a0d27a19d8d92531eadc87
       body: |
@@ -17852,6 +17936,7 @@
 
 
 
+
                                                                 The internal and
                                                                 external
                                                                 representation of
@@ -17884,6 +17969,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -19940,6 +20026,7 @@
 
 
 
+
                                                                 Update
                                                                 @balena/odata-parser
                                                                 from 2.4.6 to 3.0.0
@@ -19987,6 +20074,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -21131,6 +21219,7 @@
 
 
 
+
                                                                         As engine and npm is
                                                                         now required as part
                                                                         of package.json we
@@ -21168,6 +21257,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -22390,6 +22480,7 @@
 
 
 
+
                                                                         This also deprecates
                                                                         the legacy version
                                                                       footer:
@@ -22418,6 +22509,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -23008,6 +23100,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -24164,6 +24257,7 @@
 
 
 
+
                                                                         Update
                                                                         @balena/sbvr-types
                                                                         from 3.4.18 to 3.5.0
@@ -24309,6 +24403,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -25632,6 +25727,7 @@
 
 
 
+
                                                                 As balena-lint
                                                                 rejects `new
                                                                 Boolean()`, `new
@@ -25654,6 +25750,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -26251,6 +26348,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -27468,6 +27566,7 @@
 
 
 
+
                                                                 As balena-lint
                                                                 rejects `new
                                                                 Boolean()`, `new
@@ -27490,6 +27589,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -28087,6 +28187,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -33274,6 +33375,7 @@
 
 
 
+
                                                                 The internal and
                                                                 external
                                                                 representation of
@@ -33306,6 +33408,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -35676,6 +35779,7 @@
 
 
 
+
                                                                 Update
                                                                 @balena/odata-parser
                                                                 from 2.4.6 to 3.0.0
@@ -35723,6 +35827,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -37131,6 +37236,7 @@
 
 
 
+
                                                                         As engine and npm is
                                                                         now required as part
                                                                         of package.json we
@@ -37168,6 +37274,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -38754,6 +38861,7 @@
 
 
 
+
                                                                         This also deprecates
                                                                         the legacy version
                                                                       footer:
@@ -38782,6 +38890,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -39504,6 +39613,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -40924,6 +41034,7 @@
 
 
 
+
                                                                         Update
                                                                         @balena/sbvr-types
                                                                         from 3.4.18 to 3.5.0
@@ -41069,6 +41180,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -42656,6 +42768,7 @@
 
 
 
+
                                                                 As balena-lint
                                                                 rejects `new
                                                                 Boolean()`, `new
@@ -42678,6 +42791,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -43407,6 +43521,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -44888,6 +45003,7 @@
 
 
 
+
                                                                 As balena-lint
                                                                 rejects `new
                                                                 Boolean()`, `new
@@ -44910,6 +45026,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -45639,6 +45756,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -49133,6 +49251,7 @@
 
 
 
+
                                                                 As balena-lint
                                                                 rejects `new
                                                                 Boolean()`, `new
@@ -49155,6 +49274,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -49884,6 +50004,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -51368,6 +51489,7 @@
 
 
 
+
                                                                 This also deprecates
                                                                 the legacy version
                                                               footer:
@@ -51396,6 +51518,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -52117,6 +52240,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -53535,6 +53659,7 @@
 
 
 
+
                                                                 Update
                                                                 @balena/sbvr-types
                                                                 from 3.4.18 to 3.5.0
@@ -53680,6 +53805,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
