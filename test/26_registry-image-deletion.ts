@@ -21,7 +21,6 @@ import {
 	resetLatestTaskIds,
 } from './test-lib/api-helpers.ts';
 import { expect } from 'chai';
-import sinon from 'sinon';
 
 const { api } = sbvrUtils;
 
@@ -183,7 +182,7 @@ export default () => {
 				// Make the first storage delete fail, which causes the first task
 				// attempt to fail, but the retry attempt should then succeed.
 				registryMock.setNextDeleteObjectsError('mock error');
-				const consoleSpy = sinon.spy(console, 'error');
+				const consoleSpy = mock.method(console, 'error');
 				try {
 					const image = await createImage(ctx.service1.id);
 					await pineUser.delete({
@@ -195,18 +194,20 @@ export default () => {
 						checkFn: () => checkIsDeleted([image]),
 					});
 					await expectSettledTasks([image]);
-					sinon.assert.calledWithMatch(
-						consoleSpy,
-						sinon.match(/Error deleting registry images/),
-						sinon.match.has(
-							'message',
-							sinon.match(
-								/Failed to delete \d+ object\(s\) under .*mock error/,
-							),
+					expect(
+						consoleSpy.mock.calls.some(
+							({ arguments: [message, error] }) =>
+								typeof message === 'string' &&
+								message.includes('Error deleting registry images') &&
+								error instanceof Error &&
+								/Failed to delete \d+ object\(s\) under .*mock error/.test(
+									error.message,
+								),
 						),
-					);
+						'Expected console.error to be called with the registry deletion error',
+					).to.be.true;
 				} finally {
-					consoleSpy.restore();
+					consoleSpy.mock.restore();
 				}
 			});
 
@@ -222,7 +223,7 @@ export default () => {
 			});
 
 			it('should not delete from registry if image is still referenced in database', async () => {
-				const consoleSpy = sinon.spy(console, 'info');
+				const consoleSpy = mock.method(console, 'info');
 				try {
 					const image = await createImage(ctx.service2.id);
 
@@ -257,12 +258,11 @@ export default () => {
 						},
 					]);
 					expect(image.registryImage.isDeleted).to.be.false;
-					sinon.assert.calledWithMatch(
-						consoleSpy,
-						'[delete_registry_images_task] Processed 0/0 images',
-					);
+					expect(
+						consoleSpy.mock.calls.map(({ arguments: [message] }) => message),
+					).to.include('[delete_registry_images_task] Processed 0/0 images');
 				} finally {
-					consoleSpy.restore();
+					consoleSpy.mock.restore();
 				}
 			});
 
