@@ -1,6 +1,6 @@
 import { sbvrUtils, permissions } from '@balena/pinejs';
 import _ from 'lodash';
-import sinon from 'sinon';
+import { mock } from 'node:test';
 import randomstring from 'randomstring';
 import { expect } from 'chai';
 import * as fakeDevice from './test-lib/fake-device.ts';
@@ -236,7 +236,7 @@ export default () => {
 					describe('Event Tracking', () => {
 						let deviceUserRequestedState: fakeDevice.Device;
 
-						const stateChangeEventSpy = sinon.spy();
+						const stateChangeEventSpy = mock.fn();
 						before(async () => {
 							deviceUserRequestedState = await fakeDevice.provisionDevice(
 								admin,
@@ -257,10 +257,12 @@ export default () => {
 						});
 
 						it('Should see the stats event emitted more than three times', async () => {
-							const statsEventSpy = sinon.spy();
+							const statsEventSpy = mock.fn();
 							getDeviceOnlineStateManager().on('stats', statsEventSpy);
 
-							await waitFor({ checkFn: () => statsEventSpy.callCount >= 3 });
+							await waitFor({
+								checkFn: () => statsEventSpy.mock.callCount() >= 3,
+							});
 
 							getDeviceOnlineStateManager().off('stats', statsEventSpy);
 						});
@@ -330,17 +332,17 @@ export default () => {
 								}
 
 								it(`Should have the "${heartbeatAfterGet}" heartbeat state after a state poll`, async () => {
-									stateChangeEventSpy.resetHistory();
+									stateChangeEventSpy.mock.resetCalls();
 									const stateUpdatedAfter = Date.now();
 									await getState();
 
 									if (heartbeatAfterGet !== DeviceOnlineStates.Unknown) {
 										await waitFor({
-											checkFn: () => stateChangeEventSpy.called,
+											checkFn: () => stateChangeEventSpy.mock.callCount() > 0,
 										});
 									} else {
 										await setTimeout(1000);
-										expect(stateChangeEventSpy.called).to.be.false;
+										expect(stateChangeEventSpy.mock.callCount()).to.equal(0);
 									}
 
 									expect(tracker.states[getDevice().id]).to.equal(
@@ -372,13 +374,13 @@ export default () => {
 								it(`Should see state become "timeout" following a delay of ${
 									devicePollInterval / 1000
 								} seconds`, async () => {
-									stateChangeEventSpy.resetHistory();
+									stateChangeEventSpy.mock.resetCalls();
 									let stateUpdatedAfter = Date.now();
 									await setTimeout(devicePollInterval);
 
 									await waitFor({
 										checkFn: () => {
-											if (stateChangeEventSpy.called) {
+											if (stateChangeEventSpy.mock.callCount() > 0) {
 												return true;
 											}
 											stateUpdatedAfter = Math.max(
@@ -410,12 +412,12 @@ export default () => {
 								});
 
 								it(`Should see state become "online" again, following a state poll`, async () => {
-									stateChangeEventSpy.resetHistory();
+									stateChangeEventSpy.mock.resetCalls();
 									const stateUpdatedAfter = Date.now();
 									await getState();
 
 									await waitFor({
-										checkFn: () => stateChangeEventSpy.called,
+										checkFn: () => stateChangeEventSpy.mock.callCount() > 0,
 									});
 
 									expect(tracker.states[getDevice().id]).to.equal(
@@ -439,14 +441,14 @@ export default () => {
 								it(`Should see state become "offline" following a delay of ${
 									TIMEOUT_SEC + devicePollInterval / 1000
 								} seconds`, async () => {
-									stateChangeEventSpy.resetHistory();
+									stateChangeEventSpy.mock.resetCalls();
 									let stateUpdatedAfter = Date.now();
 									await setTimeout(devicePollInterval + TIMEOUT_SEC * 1000);
 
 									// it will be called for TIMEOUT and OFFLINE...
 									await waitFor({
 										checkFn: () => {
-											if (stateChangeEventSpy.calledTwice) {
+											if (stateChangeEventSpy.mock.callCount() === 2) {
 												return true;
 											}
 											stateUpdatedAfter = Math.max(
@@ -496,17 +498,17 @@ export default () => {
 							});
 
 							it(`should not account state polls as heartbeats`, async () => {
-								stateChangeEventSpy.resetHistory();
+								stateChangeEventSpy.mock.resetCalls();
 
 								await supertest(device)
 									.get(`/device/${stateVersion}/${device.uuid}/state`)
 									.expect(401);
 
 								await setTimeout(1000);
-								expect(stateChangeEventSpy.notCalled).to.equal(
-									true,
+								expect(
+									stateChangeEventSpy.mock.callCount(),
 									`The stateChangeEventSpy shouldn't have been called.`,
-								);
+								).to.equal(0);
 
 								expect(tracker.states[device.id]).to.equal(
 									DeviceOnlineStates.Offline,
@@ -518,7 +520,7 @@ export default () => {
 							});
 
 							it(`should see state become "online" again following a state poll after removing the expiry date from the api key`, async () => {
-								stateChangeEventSpy.resetHistory();
+								stateChangeEventSpy.mock.resetCalls();
 
 								await api.resin.patch({
 									resource: 'api_key',
@@ -536,7 +538,7 @@ export default () => {
 								await fakeDevice.getState(device, device.uuid, stateVersion);
 
 								await waitFor({
-									checkFn: () => stateChangeEventSpy.called,
+									checkFn: () => stateChangeEventSpy.mock.callCount() > 0,
 								});
 
 								expect(tracker.states[device.id]).to.equal(
@@ -552,7 +554,7 @@ export default () => {
 
 					describe('Online Update Cache', () => {
 						let device2: fakeDevice.Device;
-						const device2ChangeEventSpy = sinon.spy();
+						const device2ChangeEventSpy = mock.fn();
 						let lastPersistedTimestamp: number | undefined;
 						let lastApiHeartbeatStateChangeEvent: string | null;
 
@@ -591,7 +593,7 @@ export default () => {
 							});
 						});
 						beforeEach(function () {
-							device2ChangeEventSpy.resetHistory();
+							device2ChangeEventSpy.mock.resetCalls();
 							delete tracker.states[device2.id];
 						});
 
@@ -603,7 +605,9 @@ export default () => {
 
 							it('The initial state poll should update the DB heartbeat to Online', async () => {
 								await fakeDevice.getState(device2, device2.uuid, stateVersion);
-								await waitFor({ checkFn: () => device2ChangeEventSpy.called });
+								await waitFor({
+									checkFn: () => device2ChangeEventSpy.mock.callCount() > 0,
+								});
 								const fetchedDevice = await expectResourceToMatch(
 									pineUser,
 									'device',
@@ -626,7 +630,7 @@ export default () => {
 								await fakeDevice.getState(device2, device2.uuid, stateVersion);
 								await setTimeout(1000);
 								expect(tracker.states[device2.id]).to.be.undefined;
-								expect(device2ChangeEventSpy.called).to.be.false;
+								expect(device2ChangeEventSpy.mock.callCount()).to.equal(0);
 
 								await expectResourceToMatch(pineUser, 'device', device2.id, {
 									api_heartbeat_state: DeviceOnlineStates.Online,
@@ -651,7 +655,7 @@ export default () => {
 								await fakeDevice.getState(device2, device2.uuid, stateVersion);
 								await setTimeout(1000);
 								expect(tracker.states[device2.id]).to.be.undefined;
-								expect(device2ChangeEventSpy.called).to.be.false;
+								expect(device2ChangeEventSpy.mock.callCount()).to.equal(0);
 								await expectResourceToMatch(pineUser, 'device', device2.id, {
 									api_heartbeat_state: DeviceOnlineStates.Offline,
 									...(versions.gte(version, 'v7') && {
@@ -666,7 +670,7 @@ export default () => {
 							// (the stale redis queued message to switch to Timeout has been consumed, and one to go Offline has been scheduled).
 							describe('when the write cache expires while the device is on Timeout (eg API stops serving requests)', function () {
 								let device3: fakeDevice.Device;
-								const device3ChangeEventSpy = sinon.spy();
+								const device3ChangeEventSpy = mock.fn();
 
 								before(async function () {
 									// Provision a device and wait for its heartbeat to be Online
@@ -685,9 +689,9 @@ export default () => {
 										stateVersion,
 									);
 									await waitFor({
-										checkFn: () => device3ChangeEventSpy.called,
+										checkFn: () => device3ChangeEventSpy.mock.callCount() > 0,
 									});
-									device3ChangeEventSpy.resetHistory();
+									device3ChangeEventSpy.mock.resetCalls();
 									await expectDeviceHeartbeat(device3.id, {
 										db: DeviceOnlineStates.Online,
 										cache: DeviceOnlineStates.Online,
@@ -695,9 +699,9 @@ export default () => {
 
 									// Wait until the heartbeat switches to Timeout (heartbeatTimeoutChangeInterval).
 									await waitFor({
-										checkFn: () => device3ChangeEventSpy.called,
+										checkFn: () => device3ChangeEventSpy.mock.callCount() > 0,
 									});
-									device3ChangeEventSpy.resetHistory();
+									device3ChangeEventSpy.mock.resetCalls();
 									await expectDeviceHeartbeat(device3.id, {
 										db: DeviceOnlineStates.Timeout,
 										cache: DeviceOnlineStates.Timeout,
@@ -709,7 +713,7 @@ export default () => {
 								});
 
 								beforeEach(function () {
-									device3ChangeEventSpy.resetHistory();
+									device3ChangeEventSpy.mock.resetCalls();
 									delete tracker.states[device3.id];
 								});
 
@@ -722,7 +726,7 @@ export default () => {
 									// The write cache has expired so the DB's heartbeat gets updated
 									await waitFor({
 										maxWait: maxGetStateEventConsumptionTimeout,
-										checkFn: () => device3ChangeEventSpy.called,
+										checkFn: () => device3ChangeEventSpy.mock.callCount() > 0,
 									});
 
 									// Confirm that a state GET after the downtime does switch the device to Online
@@ -731,14 +735,14 @@ export default () => {
 										db: DeviceOnlineStates.Online,
 										cache: DeviceOnlineStates.Online,
 									});
-									device3ChangeEventSpy.resetHistory();
+									device3ChangeEventSpy.mock.resetCalls();
 
 									// Wait for longer than the stale (TIMEOUT -> OFFLINE) change would have taken to get consumed,
 									// but less than the (ONLINE -> TIMEOUT) change that the state GET scheduled.
 									await setTimeout(
 										TIMEOUT_SEC * 1000 + heartbeatQueueIdlePollMs,
 									);
-									expect(device3ChangeEventSpy.called).to.be.false;
+									expect(device3ChangeEventSpy.mock.callCount()).to.equal(0);
 									await expectDeviceHeartbeat(device3.id, {
 										db: DeviceOnlineStates.Online,
 										cache: DeviceOnlineStates.Online,
@@ -751,7 +755,7 @@ export default () => {
 							// (the stale redis queued message to switch to Timeout has not yet be consumed).
 							describe('when the write cache expires while the device is Online (eg API stops serving requests)', function () {
 								let device3: fakeDevice.Device;
-								const device3ChangeEventSpy = sinon.spy();
+								const device3ChangeEventSpy = mock.fn();
 
 								before(async function () {
 									device3 = await fakeDevice.provisionDevice(
@@ -769,7 +773,7 @@ export default () => {
 										stateVersion,
 									);
 									await waitFor({
-										checkFn: () => device3ChangeEventSpy.called,
+										checkFn: () => device3ChangeEventSpy.mock.callCount() > 0,
 									});
 
 									await expectDeviceHeartbeat(device3.id, {
@@ -782,7 +786,7 @@ export default () => {
 								});
 
 								beforeEach(function () {
-									device3ChangeEventSpy.resetHistory();
+									device3ChangeEventSpy.mock.resetCalls();
 									delete tracker.states[device3.id];
 								});
 
@@ -796,7 +800,7 @@ export default () => {
 										db: DeviceOnlineStates.Online,
 										cache: null,
 									});
-									expect(device3ChangeEventSpy.called).to.be.false;
+									expect(device3ChangeEventSpy.mock.callCount()).to.equal(0);
 
 									// Confirm that a state GET after the downtime, does switch the device to Online
 									await fakeDevice.getState(
@@ -806,13 +810,13 @@ export default () => {
 									);
 									await waitFor({
 										maxWait: maxGetStateEventConsumptionTimeout,
-										checkFn: () => device3ChangeEventSpy.called,
+										checkFn: () => device3ChangeEventSpy.mock.callCount() > 0,
 									});
 									await expectDeviceHeartbeat(device3.id, {
 										db: DeviceOnlineStates.Online,
 										cache: DeviceOnlineStates.Online,
 									});
-									device3ChangeEventSpy.resetHistory();
+									device3ChangeEventSpy.mock.resetCalls();
 
 									// Wait for longer than the stale (ONLINE -> TIMEOUT) change would have taken to get consumed,
 									// but less than the (ONLINE -> TIMEOUT) change that the state GET scheduled.
@@ -822,7 +826,7 @@ export default () => {
 											heartbeatQueueIdlePollMs +
 											500,
 									);
-									expect(device3ChangeEventSpy.called).to.be.false;
+									expect(device3ChangeEventSpy.mock.callCount()).to.equal(0);
 									await expectDeviceHeartbeat(device3.id, {
 										db: DeviceOnlineStates.Online,
 										cache: DeviceOnlineStates.Online,
@@ -849,7 +853,9 @@ export default () => {
 
 							it('should update the DB heartbeat on the first request that finds the ttl being null', async () => {
 								await fakeDevice.getState(device2, device2.uuid, stateVersion);
-								await waitFor({ checkFn: () => device2ChangeEventSpy.called });
+								await waitFor({
+									checkFn: () => device2ChangeEventSpy.mock.callCount() > 0,
+								});
 								await expectResourceToMatch(pineUser, 'device', device2.id, {
 									api_heartbeat_state: DeviceOnlineStates.Online,
 									...(versions.gte(version, 'v7') && {
@@ -881,7 +887,7 @@ export default () => {
 								}
 								await setTimeout(1000);
 								expect(tracker.states[device2.id]).to.be.undefined;
-								expect(device2ChangeEventSpy.called).to.be.false;
+								expect(device2ChangeEventSpy.mock.callCount()).to.equal(0);
 								await expectResourceToMatch(pineUser, 'device', device2.id, {
 									api_heartbeat_state: DeviceOnlineStates.Unknown,
 									...(versions.gte(version, 'v7') && {
@@ -895,7 +901,9 @@ export default () => {
 								assertExists(lastPersistedTimestamp);
 								await setTimeout(500 + Date.now() - lastPersistedTimestamp);
 								await fakeDevice.getState(device2, device2.uuid, stateVersion);
-								await waitFor({ checkFn: () => device2ChangeEventSpy.called });
+								await waitFor({
+									checkFn: () => device2ChangeEventSpy.mock.callCount() > 0,
+								});
 								await expectResourceToMatch(pineUser, 'device', device2.id, {
 									api_heartbeat_state: DeviceOnlineStates.Online,
 									...(versions.gte(version, 'v7') && {
@@ -930,9 +938,9 @@ export default () => {
 										stateVersion,
 									);
 									await waitFor({
-										checkFn: () => device2ChangeEventSpy.called,
+										checkFn: () => device2ChangeEventSpy.mock.callCount() > 0,
 									});
-									device2ChangeEventSpy.resetHistory();
+									device2ChangeEventSpy.mock.resetCalls();
 									const fetchedDevice = await expectResourceToMatch(
 										pineUser,
 										'device',
@@ -981,7 +989,7 @@ export default () => {
 								}
 								await setTimeout(500);
 								expect(tracker.states[device2.id]).to.be.undefined;
-								expect(device2ChangeEventSpy.called).to.be.false;
+								expect(device2ChangeEventSpy.mock.callCount()).to.equal(0);
 								await expectResourceToMatch(pineUser, 'device', device2.id, {
 									api_heartbeat_state: DeviceOnlineStates.Unknown,
 									...(versions.gte(version, 'v7') && {
@@ -1008,7 +1016,7 @@ export default () => {
 								}
 								await setTimeout(500);
 								expect(tracker.states[device2.id]).to.be.undefined;
-								expect(device2ChangeEventSpy.called).to.be.false;
+								expect(device2ChangeEventSpy.mock.callCount()).to.equal(0);
 								await expectResourceToMatch(pineUser, 'device', device2.id, {
 									api_heartbeat_state: DeviceOnlineStates.Unknown,
 									...(versions.gte(version, 'v7') && {
@@ -1022,7 +1030,9 @@ export default () => {
 								assertExists(lastPersistedTimestamp);
 								await setTimeout(500 + Date.now() - lastPersistedTimestamp);
 								await fakeDevice.getState(device2, device2.uuid, stateVersion);
-								await waitFor({ checkFn: () => device2ChangeEventSpy.called });
+								await waitFor({
+									checkFn: () => device2ChangeEventSpy.mock.callCount() > 0,
+								});
 								await expectResourceToMatch(pineUser, 'device', device2.id, {
 									api_heartbeat_state: DeviceOnlineStates.Online,
 									...(versions.gte(version, 'v7') && {
