@@ -193,6 +193,9 @@ Term: memory usage
 Term: memory total
 	Concept Type: Integer (Type)
 
+Term: profile name
+	Concept Type: Short Text (Type)
+
 Term: storage block device
 	Concept Type: Short Text (Type)
 
@@ -427,6 +430,11 @@ Fact type: image is part of release
 	Fact type: release image has label name
 		Term Form: image label
 		Database Table Name: image label
+
+	Fact type: release image has profile name
+		Term Form: image profile
+		Database Table Name: image profile
+		Necessity: each image profile has a profile name that has a Length (Type) that is greater than 1 and is less than or equal to 100.
 
 	Fact type: release image has name (Auth)
 		Term Form: image environment variable
@@ -880,6 +888,32 @@ Fact type: config has description (Auth)
 	Necessity: each config has at most one description (Auth).
 
 
+Fact type: application1 activates profile name on application2
+	Term Form: application profile
+	Database Table Name: application profile
+	Necessity: each application profile has a profile name that has a Length (Type) that is greater than 1 and is less than or equal to 100.
+	Necessity: each application profile has an application2 that is host and is of a class that is not equal to "block".
+
+Fact type: device overrides profile name on application
+	Term Form: device profile override
+	Database Table Name: device profile override
+	Necessity: each device profile override has a profile name that has a Length (Type) that is greater than 1 and is less than or equal to 100.
+	Necessity: each device profile override has an application that is host and is of a class that is not equal to "block".
+Fact type: device profile override is active
+
+Fact type: application catalogs profile name
+	Synonymous Form: profile name is catalogued by application
+	Term Form: application profile catalog
+	Database Table Name: application profile catalog
+	Necessity: each application profile catalog has a profile name that has a Length (Type) that is greater than 1 and is less than or equal to 100.
+
+Fact type: application profile catalog has description (Auth)
+	Necessity: each application profile catalog has at most one description (Auth).
+	Necessity: each application profile catalog that has a description (Auth), has a description (Auth) that has a Length (Type) that is less than or equal to 4000.
+
+Fact type: application profile catalog available since release
+	Necessity: each application profile catalog available since at most one release.
+
 -- Rules
 
 Rule: It is necessary that each application that owns a release1 that has a status that is equal to "success" and is not invalidated and has a release version, owns at most one release2 that has a status that is equal to "success" and is not invalidated and has a release version that is of the release1.
@@ -895,3 +929,5 @@ Rule: It is necessary that each release that should operate a device that is of 
 Rule: It is necessary that each release that should manage a device, has a status that is equal to "success" and has a semver major that is greater than 0 or has a semver minor that is greater than 0 or has a semver patch that is greater than 0.
 -- The first part of this rule is meant to prevent accidentally setting a host extension as a supervisor (i.e., another public + non-host app)
 Rule: It is necessary that each release that should manage a device that is of a device type1, belongs to an application that is public and is not host and has a slug that is equal to "balena_os/aarch64-supervisor" or "balena_os/amd64-supervisor" or "balena_os/armv7hf-supervisor" or "balena_os/i386-supervisor" or "balena_os/i386-nlp-supervisor" or "balena_os/rpi-supervisor" and is for a device type2 that is of a cpu architecture that is supported by the device type1.
+Rule: It is necessary that each application1 that activates a profile name on an application2, is of a class that is equal to "fleet".
+Rule: It is necessary that each device profile override that has a device and has an application, has a device that should be operated by a release that belongs to the application.

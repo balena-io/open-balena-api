@@ -7,7 +7,7 @@ import * as versions from './test-lib/versions.ts';
 
 export default () => {
 	versions.test((version, pineTest) => {
-		if (versions.lt(version, 'resin')) {
+		if (versions.lt(version, 'v7')) {
 			return;
 		}
 		describe('profiles', function () {
