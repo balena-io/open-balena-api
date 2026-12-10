@@ -8,6 +8,8 @@ import {
 	LOKI_RETRIES_MAX_DURATION,
 	LOKI_PUSH_PROTOCOL,
 	LOKI_PUSH_TIMEOUT,
+	LOKI_PUSH_BATCHING_ENABLED,
+	LOKI_PUSH_BATCH_MAX_BYTES,
 	LOKI_HISTORY_TIMEOUT,
 } from '../../../../lib/config.ts';
 import type {
@@ -117,12 +119,28 @@ const $getLokiContext = _.once(() =>
 	),
 );
 
+interface PendingPush {
+	stream: LokiStream;
+	resolve: () => void;
+	reject: (err: Error) => void;
+}
+interface PushBatch {
+	orgId: string;
+	pushes: PendingPush[];
+	bytes: number;
+}
+
 export class LokiBackend implements DeviceLogsBackend {
 	private subscriptions: EventEmitter;
 	private pusher: LokiPusher;
 	private tailCalls: Map<string, WebSocket>;
 	private queryAddress: string;
 	private pushTimeout: number;
+	private batchPushes: boolean;
+	private batchMaxBytes: number;
+	// The publishes waiting to be pushed together, by organization (Loki tenant)
+	private pushBatches = new Map<string, PushBatch>();
+	private pushBatchesScheduled = false;
 
 	constructor({
 		pusher = LOKI_PUSH_PROTOCOL === 'http'
@@ -132,13 +150,19 @@ export class LokiBackend implements DeviceLogsBackend {
 		retriesEnabled = LOKI_RETRIES_ENABLED,
 		retriesMaxDuration = LOKI_RETRIES_MAX_DURATION,
 		pushTimeout = LOKI_PUSH_TIMEOUT,
+		batchPushes = LOKI_PUSH_BATCHING_ENABLED,
+		batchMaxBytes = LOKI_PUSH_BATCH_MAX_BYTES,
 	}: {
 		pusher?: LokiPusher;
 		queryAddress?: string;
 		retriesEnabled?: boolean;
 		retriesMaxDuration?: number;
 		pushTimeout?: number;
+		batchPushes?: boolean;
+		batchMaxBytes?: number;
 	} = {}) {
+		this.batchPushes = batchPushes;
+		this.batchMaxBytes = batchMaxBytes;
 		this.subscriptions = new EventEmitter();
 		this.pusher = pusher;
 		this.queryAddress = queryAddress;
@@ -246,7 +270,11 @@ export class LokiBackend implements DeviceLogsBackend {
 		incrementPublishLogMessagesTotal(countLogs);
 		const stream = this.fromLogEntriesToStream(ctx, logEntries);
 		try {
-			await this.push(ctx, stream);
+			if (this.batchPushes) {
+				await this.addToPushBatch(ctx.orgId, stream);
+			} else {
+				await this.push(ctx.orgId, [stream]);
+			}
 			incrementPublishCallSuccessTotal();
 		} catch (err) {
 			incrementPublishCallFailedTotal();
@@ -262,11 +290,67 @@ export class LokiBackend implements DeviceLogsBackend {
 		}
 	}
 
-	private async push(ctx: LokiLogContext, stream: LokiStream): Promise<void> {
+	/**
+	 * Adds a stream to the next push for its organization. The batches are pushed once the publishes made in the
+	 * same tick, such as those of all the log streams flushing together, have been added.
+	 */
+	private addToPushBatch(orgId: string, stream: LokiStream): Promise<void> {
+		let bytes = 0;
+		for (const entry of stream.entries) {
+			bytes += Buffer.byteLength(entry.line);
+		}
+		return new Promise((resolve, reject) => {
+			let batch = this.pushBatches.get(orgId);
+			if (batch != null && batch.bytes + bytes > this.batchMaxBytes) {
+				// Send the full batch now and start a new one
+				this.pushBatches.delete(orgId);
+				void this.pushBatch(batch);
+				batch = undefined;
+			}
+			if (batch == null) {
+				batch = { orgId, pushes: [], bytes: 0 };
+				this.pushBatches.set(orgId, batch);
+			}
+			batch.pushes.push({ stream, resolve, reject });
+			batch.bytes += bytes;
+			if (!this.pushBatchesScheduled) {
+				this.pushBatchesScheduled = true;
+				setImmediate(this.pushScheduledBatches);
+			}
+		});
+	}
+
+	private pushScheduledBatches = () => {
+		this.pushBatchesScheduled = false;
+		const batches = [...this.pushBatches.values()];
+		this.pushBatches.clear();
+		for (const batch of batches) {
+			void this.pushBatch(batch);
+		}
+	};
+
+	private async pushBatch({ orgId, pushes }: PushBatch): Promise<void> {
+		try {
+			await this.push(
+				orgId,
+				pushes.map(({ stream }) => stream),
+			);
+			for (const { resolve } of pushes) {
+				resolve();
+			}
+		} catch (err) {
+			// Every publish in the batch fails, as it would if each had been pushed on its own during the same error
+			for (const { reject } of pushes) {
+				reject(err);
+			}
+		}
+	}
+
+	private async push(orgId: string, streams: LokiStream[]): Promise<void> {
 		incrementLokiPushTotal();
 		const startAt = Date.now();
 		try {
-			await this.pusher.push(ctx.orgId, [stream], startAt + this.pushTimeout);
+			await this.pusher.push(orgId, streams, startAt + this.pushTimeout);
 		} finally {
 			updateLokiPushDurationHistogram(Date.now() - startAt);
 		}

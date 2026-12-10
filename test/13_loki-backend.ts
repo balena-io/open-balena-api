@@ -729,4 +729,77 @@ export default () => {
 			});
 		});
 	});
+
+	describe('loki push batching', () => {
+		const ctx1 = createContext({ id: 101, uuid: '101' });
+		const ctx2 = createContext({ id: 102, uuid: '102' });
+		const otherOrgCtx = createContext({
+			id: 103,
+			uuid: '103',
+			appId: '2',
+			orgId: '2',
+		});
+
+		// Wraps the backend's push to record, or change, what it is asked to push
+		const interceptPushes = (
+			loki: LokiBackend,
+			intercept?: (streams: LokiStream[]) => void,
+		) => {
+			const pushes: string[] = [];
+			const backend = loki as any;
+			const push = backend.push;
+			backend.push = async (orgId: string, streams: LokiStream[]) => {
+				pushes.push(`${orgId}:${streams.length}`);
+				intercept?.(streams);
+				await push(orgId, streams);
+			};
+			return pushes;
+		};
+		const lokiError = (code: number) =>
+			Object.assign(new Error(`Loki error ${code}`), { code });
+
+		it('should push the publishes of an organization made in the same tick together', async () => {
+			const loki = new LokiBackend({ batchPushes: true });
+			const pushes = interceptPushes(loki);
+			const now = getNanoTimestamp();
+			const log1 = createLog({ nanoTimestamp: now - 2n, message: 'batched 1' });
+			const log2 = createLog({ nanoTimestamp: now - 1n, message: 'batched 2' });
+			await Promise.all([
+				loki.publish(ctx1, [_.clone(log1)]),
+				loki.publish(ctx2, [_.clone(log2)]),
+				loki.publish(otherOrgCtx, [createLog()]),
+			]);
+			expect(pushes).to.deep.equal(['1:2', '2:1']);
+			const history1 = await loki.history(ctx1, { count: 1000, start });
+			expect(history1.at(-1)).to.deep.equal(convertToOutputLog(log1));
+			const history2 = await loki.history(ctx2, { count: 1000, start });
+			expect(history2.at(-1)).to.deep.equal(convertToOutputLog(log2));
+		});
+
+		it('should start a new push when a batch would exceed the maximum size', async () => {
+			const loki = new LokiBackend({ batchPushes: true, batchMaxBytes: 1 });
+			const pushes = interceptPushes(loki);
+			await Promise.all([
+				loki.publish(ctx1, [createLog()]),
+				loki.publish(ctx2, [createLog()]),
+			]);
+			expect(pushes).to.deep.equal(['1:1', '1:1']);
+		});
+
+		it('should fail every publish in a batch that fails', async () => {
+			const loki = new LokiBackend({ batchPushes: true });
+			const pushes = interceptPushes(loki, () => {
+				throw lokiError(400);
+			});
+			const results = await Promise.allSettled([
+				loki.publish(ctx1, [createLog()]),
+				loki.publish(ctx2, [createLog()]),
+			]);
+			expect(results.map((result) => result.status)).to.deep.equal([
+				'rejected',
+				'rejected',
+			]);
+			expect(pushes).to.deep.equal(['1:2']);
+		});
+	});
 };
