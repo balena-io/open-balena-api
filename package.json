@@ -154,7 +154,7 @@
     "mockttp": "4.6.5",
     "p-timeout": "8.1.0",
     "pinejs-client-supertest": "4.0.9",
-    "rimraf": "6.1.4",
+    "rimraf": "6.1.5",
     "supertest": "7.3.2"
   },
   "engines": {
