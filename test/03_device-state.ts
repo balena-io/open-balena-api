@@ -3,6 +3,7 @@ import _ from 'lodash';
 import { mock } from 'node:test';
 import randomstring from 'randomstring';
 import { expect } from 'chai';
+import { ClientOfflineError } from 'redis';
 import * as fakeDevice from './test-lib/fake-device.ts';
 import type { UserObjectParam } from './test-lib/supertest.ts';
 import { supertest } from './test-lib/supertest.ts';
@@ -76,6 +77,76 @@ const maxGetStateEventConsumptionTimeout = 100;
 const heartbeatQueueIdlePollMs = 1000;
 
 export default () => {
+	describe('API heartbeat state queue consumer', () => {
+		it('should back off after failures, resetting the backoff after a success', async () => {
+			const callTimes: number[] = [];
+			// Only settles once the test is done, so that without a backoff the consumer's microtask loop
+			// stops after the scripted calls, and the test fails rather than blocking the event loop
+			const parked = Promise.withResolvers<undefined>();
+			const claimNextChange = mock.method(
+				getDeviceOnlineStateManager() as unknown as {
+					claimNextChange: () => Promise<undefined>;
+				},
+				'claimNextChange',
+				() => {
+					callTimes.push(performance.now());
+					switch (callTimes.length) {
+						case 1:
+						case 7:
+							// An empty queue, which counts as a success. The first call resets any backoff left over from
+							// earlier failures, so that the measured calls start from the minimum backoff
+							return Promise.resolve(undefined);
+						case 2:
+						case 3:
+						case 4:
+						case 5:
+						case 6:
+						case 8:
+							// How node-redis fails commands whilst it is reconnecting, as we set `disableOfflineQueue`
+							return Promise.reject(new ClientOfflineError());
+						default:
+							return parked.promise;
+					}
+				},
+			);
+			try {
+				await waitFor({
+					delayMs: 100,
+					maxWait: 15000,
+					checkFn: () => callTimes.length >= 9,
+				});
+			} finally {
+				claimNextChange.mock.restore();
+				parked.resolve(undefined);
+			}
+			// Measured from the first failure, after the initial success
+			const measuredCallTimes = callTimes.slice(1);
+			const gaps = measuredCallTimes
+				.slice(1)
+				.map((t, i) => t - measuredCallTimes[i]);
+			const expectedGaps = [
+				// Doubling after each consecutive failure
+				100,
+				200,
+				400,
+				800,
+				// Up to the max
+				1000,
+				// The success waited the usual idle poll
+				heartbeatQueueIdlePollMs,
+				// And reset the backoff
+				100,
+			];
+			expect(gaps).to.have.lengthOf(expectedGaps.length);
+			for (const [i, expected] of expectedGaps.entries()) {
+				// Timers count from the event loop's cached time, which can be slightly
+				// earlier than when the call was recorded, so allow them to fire a little
+				// early as well as up to half a second late
+				expect(gaps[i], `gap ${i}`).to.be.within(expected - 10, expected + 499);
+			}
+		});
+	});
+
 	versions.test((version, pineTest) => {
 		for (const stateVersion of ['v2', 'v3'] as const) {
 			describe(`Device State ${stateVersion}`, () => {
