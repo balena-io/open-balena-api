@@ -26,24 +26,19 @@ const addEnvHooks = <T extends keyof BalenaModel>(
 			tx: Tx;
 		},
 	) => {
-		try {
-			const filter = await buildFilter(args);
-			if (filter == null) {
-				return;
-			}
-			return (
-				await args.api.get({
-					resource: 'device',
-					options: {
-						$select: 'id',
-						$filter: filter,
-					},
-				})
-			).map(({ id }) => id);
-		} catch (err) {
-			captureException(err, `Error building the ${resource} filter`);
-			throw err;
+		const filter = await buildFilter(args);
+		if (filter == null) {
+			return;
 		}
+		return (
+			await args.api.get({
+				resource: 'device',
+				options: {
+					$select: 'id',
+					$filter: filter,
+				},
+			})
+		).map(({ id }) => id);
 	};
 
 	const envVarHook: hooks.Hooks<'resin'> = {
@@ -58,15 +53,21 @@ const addEnvHooks = <T extends keyof BalenaModel>(
 					// W/o this there would be a chance for POSTs to never trigger device updates
 					// in case the replication lag is high enough.
 					await setTimeout(1000);
-					devices = await sbvrUtils.db.readTransaction(async (tx) => {
-						return await getAffectedDeviceIds({
-							...args,
-							api: sbvrUtils.api.resin.clone({
-								passthrough: { req, tx },
-							}),
-							tx,
+					try {
+						devices = await sbvrUtils.db.readTransaction(async (tx) => {
+							return await getAffectedDeviceIds({
+								...args,
+								api: sbvrUtils.api.resin.clone({
+									passthrough: { req, tx },
+								}),
+								tx,
+							});
 						});
-					});
+					} catch (err) {
+						// This runs after the request has completed, so nothing else would handle the rejection
+						captureException(err, `Error building the ${resource} filter`);
+						return;
+					}
 				}
 				if (!devices || devices.length === 0) {
 					// If we have no devices affected then no point triggering an update.
@@ -91,8 +92,13 @@ const addEnvHooks = <T extends keyof BalenaModel>(
 	hooks.addPureHook('PUT', 'resin', resource, envVarHook);
 	hooks.addPureHook('DELETE', 'resin', resource, {
 		PRERUN: async (args) => {
-			(args.request.custom as CustomObject).affectedDevices =
-				await getAffectedDeviceIds(args);
+			try {
+				(args.request.custom as CustomObject).affectedDevices =
+					await getAffectedDeviceIds(args);
+			} catch (err) {
+				captureException(err, `Error building the ${resource} filter`);
+				throw err;
+			}
 		},
 		...envVarHook,
 	});
