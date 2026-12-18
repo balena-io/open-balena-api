@@ -146,3 +146,28 @@ export async function expectToEventually<T>(
 	}
 	throw new Error(`Expectation failed: ${error.message}`, { cause: error });
 }
+
+/**
+ * Runs `fn` and returns the reasons of any unhandled rejections whilst it ran,
+ * waiting a moment afterwards for Node to report the ones it caused.
+ *
+ * This is needed because mocha otherwise swallows them. It records any unhandled
+ * rejection in the process during that window, including ones from unrelated
+ * background work, and misses ones reported more than 50ms after `fn` settles.
+ */
+export async function getUnhandledRejections(
+	fn: () => unknown,
+): Promise<unknown[]> {
+	const reasons: unknown[] = [];
+	const onUnhandledRejection = (reason: unknown) => {
+		reasons.push(reason);
+	};
+	process.on('unhandledRejection', onUnhandledRejection);
+	try {
+		await fn();
+		await setTimeout(50);
+	} finally {
+		process.off('unhandledRejection', onUnhandledRejection);
+	}
+	return reasons;
+}

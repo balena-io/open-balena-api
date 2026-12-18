@@ -1,9 +1,11 @@
+import { mock } from 'node:test';
 import { expect } from 'chai';
 import { connectDeviceAndWaitForUpdate } from './test-lib/connect-device-and-wait.ts';
 import * as fakeDevice from './test-lib/fake-device.ts';
 import type { UserObjectParam } from './test-lib/supertest.ts';
 import * as versions from './test-lib/versions.ts';
 import * as fixtures from './test-lib/fixtures.ts';
+import { getUnhandledRejections, waitFor } from './test-lib/common.ts';
 import type { Application } from '../src/balena-model.ts';
 import { permissions, sbvrUtils } from '@balena/pinejs';
 import type { PineTest } from 'pinejs-client-supertest';
@@ -108,6 +110,50 @@ export default () => {
 					);
 				});
 			}
+
+			it('should not leave an unhandled rejection when it fails to look up the devices to notify', async function () {
+				const originalReadTransaction = sbvrUtils.db.readTransaction;
+				let failedLookups = 0;
+				const readTransaction = mock.method(
+					sbvrUtils.db,
+					'readTransaction',
+					function (
+						this: typeof sbvrUtils.db,
+						...args: Parameters<typeof originalReadTransaction>
+					) {
+						// Only fail the hook's lookup, which it runs in the background after the request's transaction
+						if (new Error().stack?.includes('/hooks/vars-update-trigger.ts:')) {
+							failedLookups++;
+							return Promise.reject(new Error('Simulated database failure'));
+						}
+						return originalReadTransaction.apply(this, args);
+					} as typeof originalReadTransaction,
+				);
+				try {
+					const unhandledRejections = await getUnhandledRejections(async () => {
+						await pineUser
+							.post({
+								resource: 'application_environment_variable',
+								body: {
+									application: app1.id,
+									name: 'testFailedDeviceLookup',
+									value: 'value',
+								},
+							})
+							.expect(201);
+						await waitFor({ maxWait: 5000, checkFn: () => failedLookups > 0 });
+					});
+					expect(unhandledRejections).to.be.empty;
+				} finally {
+					readTransaction.mock.restore();
+					await pineUser
+						.delete({
+							resource: 'application_environment_variable',
+							id: { application: app1.id, name: 'testFailedDeviceLookup' },
+						})
+						.expect(200);
+				}
+			});
 
 			describe('given a big number of vars', function () {
 				// PG uses 16 bits to address binds and as a result queries using more than ~66k binds throw an `code: '42P01'` error.
