@@ -232,6 +232,10 @@ export class DeviceOnlineStateManager extends EventEmitter<{
 	private static readonly SCHEDULED_QUEUE = `${DeviceOnlineStateManager.REDIS_NAMESPACE}:scheduled`;
 	private static readonly CLAIM_TIMEOUT_MSEC = 30000;
 	private static readonly QUEUE_STATS_INTERVAL_MSEC = 10000;
+	/** The wait after a failed attempt to consume the queue, doubled for each consecutive failure */
+	private static readonly CONSUME_FAILURE_BACKOFF_MIN_MSEC = 100;
+	/** The longest wait after a failed attempt to consume the queue */
+	private static readonly CONSUME_FAILURE_BACKOFF_MAX_MSEC = 1000;
 	/** The states that are scheduled as a device's next state, used to replace any change already scheduled for it */
 	private static readonly SCHEDULED_STATES = [
 		DeviceOnlineStates.Timeout,
@@ -241,6 +245,7 @@ export class DeviceOnlineStateManager extends EventEmitter<{
 	private readonly featureIsEnabled: boolean;
 
 	private isConsuming = false;
+	private consecutiveConsumeFailures = 0;
 
 	public constructor() {
 		super();
@@ -372,16 +377,19 @@ export class DeviceOnlineStateManager extends EventEmitter<{
 	}
 
 	private consume() {
-		// pull a state change from the queue...
-		void this.claimNextChange()
-			.then(async (change) => {
+		void (async () => {
+			let failed = false;
+			let errorMessage =
+				'An error occurred while consuming API heartbeat state queue';
+			try {
+				// pull a state change from the queue...
+				const change = await this.claimNextChange();
 				if (change == null) {
 					// no state changes to consume, wait a second...
 					await setTimeout(1000);
-					return;
-				}
-
-				try {
+				} else {
+					errorMessage =
+						'An error occurred trying to process an API heartbeat event.';
 					const { deviceId, nextState } = change;
 
 					// raise and event for the state change...
@@ -421,20 +429,28 @@ export class DeviceOnlineStateManager extends EventEmitter<{
 					}
 
 					await change.remove();
-				} catch (err) {
-					captureException(
-						err,
-						'An error occurred trying to process an API heartbeat event.',
-					);
 				}
-			})
-			.catch((err: Error) => {
-				captureException(
-					err,
-					'An error occurred while consuming API heartbeat state queue',
-				);
-			})
-			.then(() => this.consume());
+				this.consecutiveConsumeFailures = 0;
+			} catch (err) {
+				failed = true;
+				captureException(err, errorMessage);
+			} finally {
+				if (failed) {
+					// Back off rather than retrying straight away, eg whilst redis is unavailable. This must wait on a timer:
+					// an offline redis client rejects commands without any I/O, so retrying straight away would be a
+					// microtask loop that blocks the event loop, including the timers that redis needs to reconnect.
+					// This waits in `finally` so that it still happens if capturing the error throws
+					const backoff = Math.min(
+						DeviceOnlineStateManager.CONSUME_FAILURE_BACKOFF_MIN_MSEC *
+							2 ** this.consecutiveConsumeFailures,
+						DeviceOnlineStateManager.CONSUME_FAILURE_BACKOFF_MAX_MSEC,
+					);
+					this.consecutiveConsumeFailures++;
+					await setTimeout(backoff);
+				}
+				this.consume();
+			}
+		})();
 
 		return null;
 	}
