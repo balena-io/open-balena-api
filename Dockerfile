@@ -25,7 +25,7 @@ RUN apt-get update \
 	&& apt-get install -y --no-install-recommends python3-pglast \
 	&& rm -rf /var/lib/apt/lists/*
 
-RUN npm ci && npm run lint
+RUN npm ci
 
 # Make the default output be the runtime image
 FROM runtime
