@@ -1,7 +1,7 @@
 {
   "name": "@balena/open-balena-api",
   "description": "Internet of things, Made Simple",
-  "version": "53.2.10",
+  "version": "53.2.11",
   "license": "AGPL-3.0",
   "repository": {
     "type": "git",
@@ -170,6 +170,6 @@
     "_": "index.js"
   },
   "versionist": {
-    "publishedAt": "2026-12-18T15:09:11.656Z"
+    "publishedAt": "2026-12-21T17:44:40.446Z"
   }
 }
