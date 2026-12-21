@@ -2,7 +2,7 @@
 
 import bodyParser from 'body-parser';
 import compression from 'compression';
-import compressible from 'compressible';
+import { compressible } from 'compressible';
 import cookieParser from 'cookie-parser';
 import cookieSession from 'cookie-session';
 import type { Application, Handler } from 'express';
@@ -506,8 +506,7 @@ function setupMiddleware(app: Application) {
 				const type = res.getHeader('Content-Type') as string;
 
 				return (
-					type !== undefined &&
-					(type === NDJSON_CTYPE || compressible(type) === true)
+					type !== undefined && (type === NDJSON_CTYPE || compressible(type))
 				);
 			},
 		}),
