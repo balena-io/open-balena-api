@@ -1,4 +1,4 @@
-import statuses from 'statuses';
+import * as statuses from 'statuses';
 import { errors, hooks, sbvrUtils } from '@balena/pinejs';
 import { getDeviceTypeBySlug } from '../../features/device-types/device-types.ts';
 
