@@ -1,7 +1,7 @@
 version: "2.4"
 services:
   db:
-    image: balena/open-balena-db:8.0.45@sha256:3fc1c74e312a08adf9f47c1c591dc78df282a64951f8c1c76874421d50d22c50
+    image: balena/open-balena-db:8.0.49@sha256:5d30c672a040750af1f39fbe100318dcf99b25b12c60b38e873b50fd59d1752e
     ports:
       - "5432"
       - "5431:5432"
