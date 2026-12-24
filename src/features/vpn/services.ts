@@ -102,6 +102,14 @@ export const clientConnect = createValidatedRequestHandler(
 				options: {
 					$filter: {
 						uuid: { $in: uuids },
+						// Skip devices that are already connected through this vpn service, as the vpn sends
+						// their state again periodically and after failures, and writing them would only move
+						// `last_vpn_event`/`last_connectivity_event` and run the device hooks again
+						$or: [
+							{ is_connected_to_vpn: false },
+							{ is_online: false },
+							{ is_managed_by__service_instance: { $ne: serviceId } },
+						],
 					},
 				},
 				body: {

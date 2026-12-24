@@ -3,6 +3,7 @@ import { expect } from 'chai';
 import * as fixtures from './test-lib/fixtures.ts';
 import { generateDeviceUuid } from './test-lib/fake-device.ts';
 import { supertest } from './test-lib/supertest.ts';
+import { VPN_SERVICE_API_KEY } from '../src/lib/config.ts';
 
 export default () => {
 	describe('vpn authentication endpoint', function () {
@@ -75,6 +76,107 @@ export default () => {
 				await supertest(nonExistingDeviceKey)
 					.get(`/services/vpn/auth/${this.device.uuid}`)
 					.expect(401);
+			});
+		});
+
+		describe('client connect and disconnect', function () {
+			const registerService = async () => {
+				const { body } = await supertest()
+					.post('/resin/service_instance')
+					.query({ apikey: VPN_SERVICE_API_KEY })
+					.expect(201);
+				return body.id as number;
+			};
+			const report = async (
+				event: 'connect' | 'disconnect',
+				serviceId: number,
+				uuid: string,
+			) => {
+				await supertest()
+					.post(`/services/vpn/client-${event}`)
+					.query({ apikey: VPN_SERVICE_API_KEY })
+					.send({ uuids: [uuid], serviceId })
+					.expect(200);
+			};
+			const getVpnState = async (id: number) => {
+				const {
+					body: {
+						d: [device],
+					},
+				} = await supertest(ctx.user)
+					.get(
+						`/resin/device(${id})?$select=is_connected_to_vpn,is_online,is_managed_by__service_instance,last_vpn_event`,
+					)
+					.expect(200);
+				return {
+					isConnected: device.is_connected_to_vpn as boolean,
+					isOnline: device.is_online as boolean,
+					serviceId: (device.is_managed_by__service_instance?.__id ?? null) as
+						number | null,
+					lastVpnEvent: device.last_vpn_event as string | null,
+				};
+			};
+
+			before(async function () {
+				this.device = await registerDevice();
+				this.service1 = await registerService();
+				this.service2 = await registerService();
+			});
+
+			it('should mark the device as connected through the reporting service', async function () {
+				await report('connect', this.service1, this.device.uuid);
+				const state = await getVpnState(this.device.id);
+				expect(state).to.include({
+					isConnected: true,
+					isOnline: true,
+					serviceId: this.service1,
+				});
+				expect(state.lastVpnEvent).to.be.a('string');
+				this.lastVpnEvent = state.lastVpnEvent;
+			});
+
+			it('should not write a device that is already connected through the same service', async function () {
+				await report('connect', this.service1, this.device.uuid);
+				expect(await getVpnState(this.device.id)).to.deep.equal({
+					isConnected: true,
+					isOnline: true,
+					serviceId: this.service1,
+					lastVpnEvent: this.lastVpnEvent,
+				});
+			});
+
+			it('should move the device to another service that reports it connected', async function () {
+				await report('connect', this.service2, this.device.uuid);
+				const state = await getVpnState(this.device.id);
+				expect(state).to.include({
+					isConnected: true,
+					isOnline: true,
+					serviceId: this.service2,
+				});
+				expect(state.lastVpnEvent).to.not.equal(this.lastVpnEvent);
+			});
+
+			it('should ignore a disconnect from a service that no longer manages the device', async function () {
+				await report('disconnect', this.service1, this.device.uuid);
+				expect(await getVpnState(this.device.id)).to.include({
+					isConnected: true,
+					serviceId: this.service2,
+				});
+			});
+
+			it('should mark the device as connected again after it disconnected from the same service', async function () {
+				await report('disconnect', this.service2, this.device.uuid);
+				expect(await getVpnState(this.device.id)).to.include({
+					isConnected: false,
+					isOnline: false,
+					serviceId: null,
+				});
+				await report('connect', this.service2, this.device.uuid);
+				expect(await getVpnState(this.device.id)).to.include({
+					isConnected: true,
+					isOnline: true,
+					serviceId: this.service2,
+				});
 			});
 		});
 
