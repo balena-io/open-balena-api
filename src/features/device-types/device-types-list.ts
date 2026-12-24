@@ -61,11 +61,16 @@ const getFirstValidBuild = async (
 	}
 };
 
-const getDeviceTypeJsonFromAsset = async (
+export const getDeviceTypeJsonFromAsset = async (
 	href: string,
 ): Promise<DeviceTypeJson> => {
-	const response = await fetch(href);
+	const response = await fetch(href, {
+		signal: AbortSignal.timeout(EXTERNAL_HTTP_TIMEOUT_MS),
+	});
 	if (!response.ok) {
+		// We won't consume the body, so cancel it to release the underlying connection,
+		// ignoring any failure to do so so that it can't mask the error below
+		await response.body?.cancel().catch(() => undefined);
 		throw new InternalRequestError(
 			'Failed to retrieve device type json from release asset',
 		);
@@ -232,13 +237,16 @@ const getDbDeviceTypeJsons = async (): Promise<
 	return result;
 };
 
-const getProxiedDeviceTypeJsons = async (
+export const getProxiedDeviceTypeJsons = async (
 	upstreamUrl: string,
 ): Promise<Record<string, DeviceTypeJson>> => {
 	const response = await fetch(upstreamUrl, {
 		signal: AbortSignal.timeout(EXTERNAL_HTTP_TIMEOUT_MS),
 	});
 	if (!response.ok) {
+		// We won't consume the body, so cancel it to release the underlying connection,
+		// ignoring any failure to do so so that it can't mask the error below
+		await response.body?.cancel().catch(() => undefined);
 		throw new InternalRequestError(
 			`Failed to retrieve device types from ${upstreamUrl}`,
 		);
