@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update dependency tar to v8.2.2 [SECURITY]
+      hash: 4b70fc07f6699d216826cdb5a9a7b662128da556
+      body: |
+        Update tar from 8.2.1 to 8.2.2
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 53.2.29
+  title: ""
+  date: 2026-12-30T14:03:19.264Z
+- commits:
     - subject: Update dependency tar to v8.2.1 [SECURITY]
       hash: 32a905c7e906aedac0684c0c4101bdf957b88fa4
       body: |
@@ -18530,6 +18543,7 @@
 
 
 
+
                                                                 The internal and
                                                                 external
                                                                 representation of
@@ -18562,6 +18576,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -20680,6 +20695,7 @@
 
 
 
+
                                                                 Update
                                                                 @balena/odata-parser
                                                                 from 2.4.6 to 3.0.0
@@ -20727,6 +20743,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -21933,6 +21950,7 @@
 
 
 
+
                                                                         As engine and npm is
                                                                         now required as part
                                                                         of package.json we
@@ -21970,6 +21988,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -23254,6 +23273,7 @@
 
 
 
+
                                                                         This also deprecates
                                                                         the legacy version
                                                                       footer:
@@ -23282,6 +23302,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -23903,6 +23924,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -25121,6 +25143,7 @@
 
 
 
+
                                                                         Update
                                                                         @balena/sbvr-types
                                                                         from 3.4.18 to 3.5.0
@@ -25266,6 +25289,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -26651,6 +26675,7 @@
 
 
 
+
                                                                 As balena-lint
                                                                 rejects `new
                                                                 Boolean()`, `new
@@ -26673,6 +26698,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -27301,6 +27327,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -28580,6 +28607,7 @@
 
 
 
+
                                                                 As balena-lint
                                                                 rejects `new
                                                                 Boolean()`, `new
@@ -28602,6 +28630,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -29230,6 +29259,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -34479,6 +34509,7 @@
 
 
 
+
                                                                 The internal and
                                                                 external
                                                                 representation of
@@ -34511,6 +34542,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -36943,6 +36975,7 @@
 
 
 
+
                                                                 Update
                                                                 @balena/odata-parser
                                                                 from 2.4.6 to 3.0.0
@@ -36990,6 +37023,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -38460,6 +38494,7 @@
 
 
 
+
                                                                         As engine and npm is
                                                                         now required as part
                                                                         of package.json we
@@ -38497,6 +38532,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -40145,6 +40181,7 @@
 
 
 
+
                                                                         This also deprecates
                                                                         the legacy version
                                                                       footer:
@@ -40173,6 +40210,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -40926,6 +40964,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -42408,6 +42447,7 @@
 
 
 
+
                                                                         Update
                                                                         @balena/sbvr-types
                                                                         from 3.4.18 to 3.5.0
@@ -42553,6 +42593,7 @@
                                                                       body: >
                                                                         
                                                                         
+
 
 
 
@@ -44202,6 +44243,7 @@
 
 
 
+
                                                                 As balena-lint
                                                                 rejects `new
                                                                 Boolean()`, `new
@@ -44224,6 +44266,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -44984,6 +45027,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -46527,6 +46571,7 @@
 
 
 
+
                                                                 As balena-lint
                                                                 rejects `new
                                                                 Boolean()`, `new
@@ -46549,6 +46594,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -47309,6 +47355,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -50865,6 +50912,7 @@
 
 
 
+
                                                                 As balena-lint
                                                                 rejects `new
                                                                 Boolean()`, `new
@@ -50887,6 +50935,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -51647,6 +51696,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -53193,6 +53243,7 @@
 
 
 
+
                                                                 This also deprecates
                                                                 the legacy version
                                                               footer:
@@ -53221,6 +53272,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -53973,6 +54025,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
@@ -55453,6 +55506,7 @@
 
 
 
+
                                                                 Update
                                                                 @balena/sbvr-types
                                                                 from 3.4.18 to 3.5.0
@@ -55598,6 +55652,7 @@
                                                               body: >
                                                                 
                                                                 
+
 
 
 
