@@ -1,4 +1,4 @@
-FROM balena/open-balena-base:23.0.4-s6-overlay@sha256:613a6b167a17283db646f2316f9cc7e2d205dff717cdafa967a4ea68cd66d033 AS runtime
+FROM balena/open-balena-base:24.0.0-s6-overlay@sha256:223b423adf2c59ee2c4ff2780130501eea7043b7338122cb597b5ac4fc17ad70 AS runtime
 
 EXPOSE 80
 
