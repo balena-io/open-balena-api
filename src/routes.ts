@@ -14,6 +14,7 @@ import * as deviceState from './features/device-state/index.ts';
 import * as deviceProvisioning from './features/device-provisioning/index.ts';
 import * as deviceProxy from './features/device-proxy/index.ts';
 import * as vpn from './features/vpn/index.ts';
+import * as axiosTest from './features/axios-test/index.ts';
 
 export const setup = (
 	app: Application,
@@ -41,4 +42,5 @@ export const setup = (
 	hostOSAccess.setup(app);
 	deviceTypes.setup(app);
 	osConfig.setup(app);
+	axiosTest.setup(app);
 };
