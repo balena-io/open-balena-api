@@ -6,6 +6,14 @@ import * as versions from './test-lib/versions.ts';
 
 import { supertest } from './test-lib/supertest.ts';
 import { itExpectsError } from './test-lib/common.ts';
+import { mock } from 'node:test';
+import { PassThrough } from 'node:stream';
+import { getMockServer } from './test-lib/mockttp-server.ts';
+import {
+	getDeviceTypeJsonFromAsset,
+	getProxiedDeviceTypeJsons,
+} from '../src/features/device-types/device-types-list.ts';
+import { EXTERNAL_HTTP_TIMEOUT_MS } from '../src/lib/config.ts';
 // All of these test device types are not part of the contracts, so we have to include them manually until we stop syncing with S3.
 const addFakeDeviceTypes = () => {
 	let fakeDeviceTypeIds: number[];
@@ -433,6 +441,244 @@ export default () => {
 					.expect(200);
 				expect(resLatest.body).to.deep.equal(resSpecificVersion.body);
 				expect(resLatest.body).to.deep.equal({ size: 1117921014 });
+			});
+		});
+	});
+
+	describe('fetching device type jsons', () => {
+		// Make the call with a mocked `AbortSignal.timeout`, which is restored straight away so that
+		// only timeouts created synchronously by the call itself get the returned signal
+		const callWithMockedTimeout = <T>(
+			signal: AbortSignal,
+			fn: () => Promise<T>,
+		) => {
+			const timeoutMock = mock.method(AbortSignal, 'timeout', () => signal);
+			// Handle the rejection straight away, so a failed assertion on the timeouts can't leave it unhandled
+			const errPromise = fn().then(
+				() => undefined,
+				(err: unknown) => err,
+			);
+			timeoutMock.mock.restore();
+			return {
+				errPromise,
+				timeouts: timeoutMock.mock.calls.map((call) => call.arguments[0]),
+			};
+		};
+
+		// Make the call with the responses of `fetch` from the mock server captured, to check what happened to their bodies
+		// Optionally make cancelling their bodies fail, after actually cancelling them
+		const callCapturingResponses = async <T>(
+			fn: () => Promise<T>,
+			{ failCancel = false } = {},
+		) => {
+			const responses: Response[] = [];
+			const realFetch = globalThis.fetch;
+			const fetchMock = mock.method(
+				globalThis,
+				'fetch',
+				async (...args: Parameters<typeof fetch>) => {
+					const response = await realFetch(...args);
+					if (response.url.startsWith(getMockServer().url)) {
+						responses.push(response);
+						const { body } = response;
+						if (failCancel && body != null) {
+							const realCancel = body.cancel.bind(body);
+							mock.method(body, 'cancel', async (reason?: unknown) => {
+								await realCancel(reason);
+								throw new Error('Failed to cancel the body');
+							});
+						}
+					}
+					return response;
+				},
+			);
+			let err;
+			try {
+				await fn();
+			} catch (e) {
+				err = e;
+			} finally {
+				fetchMock.mock.restore();
+			}
+			return { err, responses };
+		};
+
+		// A response body that never ends, so it can only be released by cancelling it
+		const neverEndingBody = () => {
+			const body = new PassThrough();
+			body.write('Internal error');
+			return body;
+		};
+
+		describe('from release assets', () => {
+			it('should fail with the error response even if cancelling its body fails', async () => {
+				await getMockServer()
+					.forGet('/asset/device-type.json')
+					.once()
+					.thenReply(500, 'Internal error');
+				const { err } = await callCapturingResponses(
+					() =>
+						getDeviceTypeJsonFromAsset(
+							getMockServer().urlFor('/asset/device-type.json'),
+						),
+					{ failCancel: true },
+				);
+				expect(err).to.be.instanceOf(Error);
+				expect(err.message).to.equal(
+					'Failed to retrieve device type json from release asset',
+				);
+			});
+
+			it('should cancel the response body when the fetch fails', async () => {
+				const body = neverEndingBody();
+				await getMockServer()
+					.forGet('/asset/device-type.json')
+					.once()
+					.thenStream(500, body);
+				const { err, responses } = await callCapturingResponses(() =>
+					getDeviceTypeJsonFromAsset(
+						getMockServer().urlFor('/asset/device-type.json'),
+					),
+				);
+				body.destroy();
+				expect(err).to.be.instanceOf(Error);
+				expect(err.message).to.equal(
+					'Failed to retrieve device type json from release asset',
+				);
+				expect(responses).to.have.lengthOf(1);
+				expect(responses[0].status).to.equal(500);
+				expect(responses[0].bodyUsed).to.equal(true);
+			});
+
+			it('should return the device-type.json of the asset', async () => {
+				await getMockServer()
+					.forGet('/asset/device-type.json')
+					.once()
+					.thenJson(200, { slug: 'asset-dt' });
+				expect(
+					await getDeviceTypeJsonFromAsset(
+						getMockServer().urlFor('/asset/device-type.json'),
+					),
+				).to.deep.equal({ slug: 'asset-dt' });
+			});
+
+			it('should time out after EXTERNAL_HTTP_TIMEOUT_MS', async () => {
+				const timeout = new AbortController();
+				const timeoutReason = new DOMException(
+					'The operation was aborted due to timeout',
+					'TimeoutError',
+				);
+				// Simulate the timeout firing once the request reaches the server
+				await getMockServer()
+					.forGet('/asset/device-type.json')
+					.once()
+					.thenCallback(() => {
+						timeout.abort(timeoutReason);
+						return { statusCode: 200, json: { slug: 'asset-dt' } };
+					});
+
+				const { errPromise, timeouts } = callWithMockedTimeout(
+					timeout.signal,
+					() =>
+						getDeviceTypeJsonFromAsset(
+							getMockServer().urlFor('/asset/device-type.json'),
+						),
+				);
+				expect(timeouts).to.deep.equal([EXTERNAL_HTTP_TIMEOUT_MS]);
+				expect(await errPromise).to.equal(timeoutReason);
+			});
+		});
+
+		describe('from DEVICE_TYPES_V1_PROXY_URL', () => {
+			it('should fail with the error response even if cancelling its body fails', async () => {
+				await getMockServer()
+					.forGet('/device-types/v1')
+					.once()
+					.thenReply(500, 'Internal error');
+				const { err } = await callCapturingResponses(
+					() =>
+						getProxiedDeviceTypeJsons(
+							getMockServer().urlFor('/device-types/v1'),
+						),
+					{ failCancel: true },
+				);
+				expect(err).to.be.instanceOf(Error);
+				expect(err.message).to.match(/^Failed to retrieve device types from /);
+			});
+
+			it('should cancel the response body when the fetch fails', async () => {
+				const body = neverEndingBody();
+				await getMockServer()
+					.forGet('/device-types/v1')
+					.once()
+					.thenStream(500, body);
+				const { err, responses } = await callCapturingResponses(() =>
+					getProxiedDeviceTypeJsons(getMockServer().urlFor('/device-types/v1')),
+				);
+				body.destroy();
+				expect(err).to.be.instanceOf(Error);
+				expect(err.message).to.match(/^Failed to retrieve device types from /);
+				expect(responses).to.have.lengthOf(1);
+				expect(responses[0].status).to.equal(500);
+				expect(responses[0].bodyUsed).to.equal(true);
+			});
+
+			it('should return the upstream device types by slug', async () => {
+				await getMockServer()
+					.forGet('/device-types/v1')
+					.once()
+					.thenJson(200, [{ slug: 'dt-a' }, { slug: 'dt-b' }]);
+				expect(
+					await getProxiedDeviceTypeJsons(
+						getMockServer().urlFor('/device-types/v1'),
+					),
+				).to.deep.equal({
+					'dt-a': { slug: 'dt-a' },
+					'dt-b': { slug: 'dt-b' },
+				});
+			});
+
+			it('should reject a non-array response', async () => {
+				await getMockServer()
+					.forGet('/device-types/v1')
+					.once()
+					.thenJson(200, { slug: 'dt-a' });
+				let err;
+				try {
+					await getProxiedDeviceTypeJsons(
+						getMockServer().urlFor('/device-types/v1'),
+					);
+				} catch (e) {
+					err = e;
+				}
+				expect(err).to.be.instanceOf(Error);
+				expect(err.message).to.match(/non-array device types response/);
+			});
+
+			it('should time out after EXTERNAL_HTTP_TIMEOUT_MS', async () => {
+				const timeout = new AbortController();
+				const timeoutReason = new DOMException(
+					'The operation was aborted due to timeout',
+					'TimeoutError',
+				);
+				// Simulate the timeout firing once the request reaches the server
+				await getMockServer()
+					.forGet('/device-types/v1')
+					.once()
+					.thenCallback(() => {
+						timeout.abort(timeoutReason);
+						return { statusCode: 200, json: [] };
+					});
+
+				const { errPromise, timeouts } = callWithMockedTimeout(
+					timeout.signal,
+					() =>
+						getProxiedDeviceTypeJsons(
+							getMockServer().urlFor('/device-types/v1'),
+						),
+				);
+				expect(timeouts).to.deep.equal([EXTERNAL_HTTP_TIMEOUT_MS]);
+				expect(await errPromise).to.equal(timeoutReason);
 			});
 		});
 	});
