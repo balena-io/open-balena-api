@@ -375,6 +375,17 @@ export const LOKI_RETRIES_MAX_DURATION = intVar(
 // Longer than Loki's distributor waits for an ingester (`ingester_client.remote_timeout`, 5s by default), so that a push
 // to an ingester that doesn't answer fails with Loki's 500, which can be retried, rather than timing out here first
 export const LOKI_PUSH_TIMEOUT = intVar('LOKI_PUSH_TIMEOUT', 7000);
+// Batch the Loki pushes of the log streams on a worker that belong to the same organization (Loki tenant). The
+// streams then flush together, every LOGS_STREAM_FLUSH_INTERVAL
+export const LOKI_PUSH_BATCHING_ENABLED = boolVar(
+	'LOKI_PUSH_BATCHING_ENABLED',
+	false,
+);
+// The most log line bytes in one batched push, to keep pushes well under Loki's request size limits
+export const LOKI_PUSH_BATCH_MAX_BYTES = intVar(
+	'LOKI_PUSH_BATCH_MAX_BYTES',
+	1024 * 1024,
+);
 
 // control the percent of logs written to redis when running as a secondary backend
 export const LOGS_REDIS_WRITE_PCT = intVar('LOGS_REDIS_WRITE_PCT', 100);

@@ -27,6 +27,7 @@ import {
 	LOGS_PRIMARY_BACKEND,
 	LOGS_STREAM_FLUSH_INTERVAL,
 	LOGS_WRITE_BUFFER_LIMIT,
+	LOKI_PUSH_BATCHING_ENABLED,
 	NDJSON_CTYPE,
 } from '../../../lib/config.ts';
 import {
@@ -163,6 +164,25 @@ const primaryBackend = await getPrimaryBackend();
 const secondaryBackend = LOGS_SECONDARY_BACKEND_ENABLED
 	? await getSecondaryBackend()
 	: undefined;
+
+// When Loki pushes are batched, all the log streams on a worker flush together so that their pushes can be batched
+const pendingFlushes = new Set<() => Promise<void>>();
+let sharedFlushTimer: ReturnType<typeof setTimeout> | undefined;
+const runPendingFlushes = () => {
+	sharedFlushTimer = undefined;
+	const flushes = [...pendingFlushes];
+	pendingFlushes.clear();
+	for (const flush of flushes) {
+		void flush();
+	}
+};
+const scheduleSharedFlush = (flush: () => Promise<void>) => {
+	pendingFlushes.add(flush);
+	sharedFlushTimer ??= setTimeout(
+		runPendingFlushes,
+		LOGS_STREAM_FLUSH_INTERVAL,
+	);
+};
 
 const publishBackend = async (ctx: LogContext, buffer: InternalDeviceLog[]) => {
 	const primaryBackendPromise = primaryBackend.publish(ctx, buffer);
@@ -307,11 +327,15 @@ function handleStreamingWrite(
 		if (publishScheduled !== false) {
 			return;
 		}
-		// If the backend goes down temporarily, ease down the polling
-		const delay = primaryBackend.available
-			? LOGS_STREAM_FLUSH_INTERVAL
-			: LOGS_BACKEND_UNAVAILABLE_FLUSH_INTERVAL;
-		setTimeout(tryPublish, delay);
+		if (LOKI_PUSH_BATCHING_ENABLED && primaryBackend.available) {
+			scheduleSharedFlush(tryPublish);
+		} else {
+			// If the backend goes down temporarily, ease down the polling
+			const delay = primaryBackend.available
+				? LOGS_STREAM_FLUSH_INTERVAL
+				: LOGS_BACKEND_UNAVAILABLE_FLUSH_INTERVAL;
+			setTimeout(tryPublish, delay);
+		}
 		publishScheduled = true;
 	}
 }
